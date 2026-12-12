@@ -22,6 +22,21 @@ export function cityName(airport: Airport, lang: Lang): string {
   return airport.cityNames?.[lang] ?? airport.city;
 }
 
+/**
+ * The world's busiest hubs (plus the Swiss airports), roughly by passenger
+ * traffic. Among equally good matches they come first, in this order, so
+ * "London" lists Heathrow before Gatwick and London City.
+ */
+const MAJOR_AIRPORTS: readonly string[] = (
+  "ATL DXB DFW LHR HND DEN IST LAX ORD DEL CDG JFK AMS MAD FRA SIN CAN PVG PEK PKX ICN SFO BKK MUC FCO " +
+  "BCN SEA MIA EWR YYZ HKG NRT KUL DOH SYD MEX GRU JNB LGW CPH VIE ARN OSL HEL BRU DUB LIS ATH YUL YVR " +
+  "BOS IAD SVO CAI CPT BOM BLR AUH RUH JED TPE MNL CGK MEL GIG BOG LIM SCL EZE ZRH GVA BSL " +
+  "ORY LGA BER DUS HAM MXP MAN EDI NCE PMI KIX"
+).split(" ");
+
+/** Search bonus per hub: 6 for the busiest, falling to just above 5. */
+const HUB_BONUS = new Map(MAJOR_AIRPORTS.map((iata, i) => [iata, 6 - i / MAJOR_AIRPORTS.length]));
+
 const fold = (s: string): string =>
   s
     .normalize("NFD")
@@ -48,7 +63,7 @@ export function searchAirports(query: string, limit = 12): Airport[] {
     else if (fold(a.name).includes(q)) score = 30;
     else if (cities.some((c) => c.includes(q))) score = 25;
     else if (fold(a.country).startsWith(q)) score = 10;
-    if (score > 0) scored.push({ a, score });
+    if (score > 0) scored.push({ a, score: score + (HUB_BONUS.get(a.iata) ?? 0) });
   }
   return scored
     .sort((x, y) => y.score - x.score || x.a.iata.localeCompare(y.a.iata))
@@ -73,7 +88,7 @@ export const FEATURED_ROUTES: FeaturedRoute[] = [
   { from: "ZRH", to: "JNB", note: "Africa from north to south over the Sahara" },
   { from: "ZRH", to: "BKK", note: "Over the Black Sea and the Himalayas" },
   { from: "GVA", to: "LHR", note: "Short hop — reduced cruise altitude" },
-  { from: "ZRH", to: "LAX", note: "Longest of the network over Hudson Bay" },
+  { from: "ZRH", to: "LAX", note: "Over Greenland and Hudson Bay to California" },
   { from: "ZRH", to: "BOM", note: "Gulf of Oman to Mumbai" },
   { from: "GVA", to: "YUL", note: "Francophone transatlantic to Montréal" },
   { from: "ZRH", to: "PVG", note: "Across Central Asia and the Gobi" },

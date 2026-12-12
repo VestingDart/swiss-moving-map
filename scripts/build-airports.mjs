@@ -74,9 +74,14 @@ async function main() {
       .map((e) => ({ ...e, d: distanceKm(lat, lng, e.p.LATITUDE, e.p.LONGITUDE) }))
       .filter((e) => e.d <= radiusKm);
 
+  /** Natural Earth place in the airport's country (unknown codes are accepted). */
+  const inCountry = (p, iso) => !p.ISO_A2 || p.ISO_A2 === "-99" || p.ISO_A2 === iso;
+
   /** Finds the Natural Earth place an airport serves. */
   function servedPlace(a, cityCandidates) {
     const near = nearby(a.lat, a.lng, 80);
+    // Fallbacks 2 and 3 must not cross a border (Batam's airport is not Singapore's).
+    const local = near.filter((e) => inCountry(e.p, a.country));
     // 1. A nearby place whose name matches the city from the airport data.
     for (const candidate of cityCandidates.map(normalizeName).filter(Boolean)) {
       const match = near
@@ -86,12 +91,12 @@ async function main() {
     }
     // 2. A nearby place whose name appears in the airport's name ("Milan Malpensa").
     const airportName = ` ${normalizeName(a.name)} `;
-    const inName = near
+    const inName = local
       .filter((e) => [...e.keys].some((k) => k.length > 3 && airportName.includes(` ${k} `)))
       .sort((x, y) => y.p.POP_MAX - x.p.POP_MAX)[0];
     if (inName) return { place: inName.p, byName: false };
     // 3. A dominant metropolis within 70 km.
-    const metro = near
+    const metro = local
       .filter((e) => e.d <= 70 && e.p.POP_MAX >= 500000)
       .sort((x, y) => y.p.POP_MAX / (1 + (y.d / 20) ** 2) - x.p.POP_MAX / (1 + (x.d / 20) ** 2))[0];
     if (metro) return { place: metro.p, byName: false };
@@ -122,7 +127,7 @@ async function main() {
     const lng = Number(r.longitude_deg);
     const elevationFt = Number(r.elevation_ft || m?.elevation || 0);
     const rawCity = clean(r.municipality) || clean(m?.city) || iata;
-    const served = servedPlace({ lat, lng, name: r.name }, [
+    const served = servedPlace({ lat, lng, name: r.name, country: r.iso_country }, [
       CITY_OVERRIDES[iata],
       clean(m?.city),
       clean(r.municipality),

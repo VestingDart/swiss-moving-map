@@ -39,7 +39,7 @@ describe("overflownAreas", () => {
     const seq = overflownAreas(index, ZRH.position, JFK.position).map((s) => s.area.names.n);
     expect(seq[0]).toBe("Switzerland");
     expect(seq).toContain("North Atlantic Ocean");
-    expect(seq[seq.length - 1]).toBe("United States of America");
+    expect(seq[seq.length - 1]).toBe("United States");
     expect(seq.indexOf("France")).toBeLessThan(seq.indexOf("North Atlantic Ocean"));
   });
 

@@ -1,7 +1,8 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  // Kiosk displays: keep the dev overlay badge out of the picture.
+  devIndicators: false,
 };
 
 export default nextConfig;

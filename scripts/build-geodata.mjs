@@ -56,6 +56,29 @@ const EUROPE = { minLng: -25, maxLng: 45, minLat: 34, maxLat: 72 };
 const inEurope = ([lng, lat]) =>
   lng >= EUROPE.minLng && lng <= EUROPE.maxLng && lat >= EUROPE.minLat && lat <= EUROPE.maxLat;
 
+/**
+ * Shorter or more common display names for a few countries
+ * (key: Natural Earth NAME_EN; value: [default, de, fr, it]).
+ */
+const COUNTRY_NAMES = {
+  "People's Republic of China": ["China", "China", "Chine", "Cina"],
+  Taiwan: ["Taiwan", "Taiwan", "Taïwan", "Taiwan"],
+  "Democratic Republic of the Congo": ["DR Congo", "DR Kongo", "RD Congo", "RD del Congo"],
+  "United States of America": ["United States", "Vereinigte Staaten", "États-Unis", "Stati Uniti"],
+  Eswatini: ["Eswatini", "Eswatini", "Eswatini", "Eswatini"],
+};
+
+function countryNames(p) {
+  const en = p.NAME_EN || p.NAME;
+  const override = COUNTRY_NAMES[en];
+  return override ? names(...override) : names(en, p.NAME_DE, p.NAME_FR, p.NAME_IT);
+}
+
+/** City display names (key: Natural Earth NAME_EN). */
+const PLACE_NAMES = {
+  "New York City": ["New York", "New York", "New York", "New York"],
+};
+
 /** Natural Earth splits the big oceans by hemisphere but translates both halves alike. */
 const OCEAN_NAMES = {
   "North Atlantic Ocean": ["Nordatlantik", "Atlantique Nord", "Atlantico settentrionale"],
@@ -139,7 +162,7 @@ async function main() {
       properties: {
         k: "country",
         iso: p.ISO_A2_EH !== "-99" ? p.ISO_A2_EH : p.ADM0_A3,
-        ...names(p.NAME_EN || p.NAME, p.NAME_DE, p.NAME_FR, p.NAME_IT),
+        ...countryNames(p),
       },
       geometry: roundGeometry(geometry, 2),
     });
@@ -173,7 +196,7 @@ async function main() {
           return {
             type: "Feature",
             properties: {
-              ...names(p.NAME_EN || p.NAME, p.NAME_DE, p.NAME_FR, p.NAME_IT),
+              ...(PLACE_NAMES[p.NAME_EN] ? names(...PLACE_NAMES[p.NAME_EN]) : names(p.NAME_EN || p.NAME, p.NAME_DE, p.NAME_FR, p.NAME_IT)),
               pop: p.POP_MAX,
               r: p.SCALERANK,
               cap: p.ADM0CAP === 1 ? 1 : 0,
@@ -195,7 +218,7 @@ async function main() {
       type: "Feature",
       properties: {
         k: "country",
-        ...names(p.NAME_EN || p.NAME, p.NAME_DE, p.NAME_FR, p.NAME_IT),
+        ...countryNames(p),
         r: p.LABELRANK,
         z: round(p.MIN_LABEL, 1),
       },

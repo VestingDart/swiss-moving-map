@@ -3,7 +3,14 @@
 import { useEffect, useRef } from "react";
 import type { Lang } from "@/lib/flight/types";
 import type { CameraMode, CameraSetting } from "@/lib/map/camera";
-import { NO_INSETS, type GlobeController, type GlobeVariant, type MapLibreModule, type ViewInsets } from "./globe-controller";
+import {
+  NO_INSETS,
+  type GlobeController,
+  type GlobeVariant,
+  type MapLibreModule,
+  type RoutePreview,
+  type ViewInsets,
+} from "./globe-controller";
 import "maplibre-gl/dist/maplibre-gl.css";
 
 export interface FlightGlobeProps {
@@ -13,6 +20,8 @@ export interface FlightGlobeProps {
   interactive?: boolean;
   /** Screen fractions covered by the interface; the camera frames the flight in the rest. */
   insets?: ViewInsets;
+  /** Route to show while no flight is running (e.g. while planning one). */
+  preview?: RoutePreview | null;
   /** Reports which view the automatic tour is showing. */
   onActiveModeChange?: (mode: CameraMode) => void;
   className?: string;
@@ -42,16 +51,22 @@ export function FlightGlobe({
   variant = "cabin",
   interactive = true,
   insets = NO_INSETS,
+  preview = null,
   onActiveModeChange,
   className,
 }: FlightGlobeProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<GlobeController | null>(null);
-  const latest = useRef({ lang, camera, insets, onActiveModeChange });
+  const latest = useRef({ lang, camera, insets, preview, onActiveModeChange });
   const { top, right, bottom, left } = insets;
 
   useEffect(() => {
-    latest.current = { lang, camera, insets: { top, right, bottom, left }, onActiveModeChange };
+    latest.current.preview = preview;
+    controllerRef.current?.setPreview(preview);
+  }, [preview]);
+
+  useEffect(() => {
+    latest.current = { ...latest.current, lang, camera, insets: { top, right, bottom, left }, onActiveModeChange };
     controllerRef.current?.setLang(lang);
     controllerRef.current?.setCamera(camera);
     controllerRef.current?.setInsets({ top, right, bottom, left });
@@ -72,6 +87,7 @@ export function FlightGlobe({
         variant,
         interactive,
         insets: latest.current.insets,
+        preview: latest.current.preview,
         onActiveModeChange: (mode) => latest.current.onActiveModeChange?.(mode),
       });
     })();

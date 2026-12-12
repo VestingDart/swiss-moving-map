@@ -9,8 +9,7 @@ import type {
   Marker,
   RasterTileSource,
 } from "maplibre-gl";
-import type { Lang, LatLng } from "@/lib/flight/types";
-import type { FlightPlan } from "@/lib/flight/plan";
+import type { Airport, Lang, LatLng } from "@/lib/flight/types";
 import { useFlightStore, type FlightStoreState } from "@/lib/stores/flight-store";
 import { subsolarPoint } from "@/lib/flight/sun";
 import { haversineKm } from "@/lib/flight/route";
@@ -49,12 +48,27 @@ export interface ViewInsets {
 export const NO_INSETS: ViewInsets = { top: 0, right: 0, bottom: 0, left: 0 };
 const SIDES = ["top", "right", "bottom", "left"] as const;
 
+/** A route to show while no flight is running, e.g. while planning one. */
+export interface RoutePreview {
+  origin: Airport;
+  destination: Airport;
+}
+
+/** What the globe shows: the live flight, a planned route, or nothing. */
+interface DisplayedRoute {
+  key: string;
+  origin: Airport;
+  destination: Airport;
+  live: boolean;
+}
+
 export interface GlobeOptions {
   lang: Lang;
   camera: CameraSetting;
   variant: GlobeVariant;
   interactive: boolean;
   insets: ViewInsets;
+  preview: RoutePreview | null;
   onActiveModeChange?: (mode: CameraMode) => void;
   onReady?: () => void;
 }
@@ -105,7 +119,10 @@ export class GlobeController {
   private userHoldUntil = 0;
   private wasHeld = false;
 
-  private planKey: string | null = null;
+  private routeKey: string | null = null;
+  private displayed: DisplayedRoute | null = null;
+  /** What the camera is looking at ("idle", a preview or "live"); a change starts a transition. */
+  private subject = "idle";
   private route: RouteGeometry | null = null;
   private lastProgress = -1;
   private markerVisible = false;
@@ -192,6 +209,10 @@ export class GlobeController {
     this.options.insets = { ...insets };
   }
 
+  setPreview(preview: RoutePreview | null): void {
+    this.options.preview = preview;
+  }
+
   destroy(): void {
     this.destroyed = true;
     cancelAnimationFrame(this.frame);
@@ -208,8 +229,9 @@ export class GlobeController {
     if (this.destroyed) return;
     this.frame = requestAnimationFrame(this.tick);
     const state = useFlightStore.getState();
+    this.displayed = this.displayedRoute(state);
     if (this.loaded) {
-      this.syncPlan(state.plan);
+      this.syncRoute(this.displayed);
       this.updateRouteProgress(state);
       this.updateSun(state, now);
       this.updateObstacles(state, now);
@@ -220,34 +242,55 @@ export class GlobeController {
     this.lastFrame = now;
   };
 
-  private syncPlan(plan: FlightPlan | null): void {
-    const key = plan ? `${plan.origin.iata}|${plan.destination.iata}|${plan.timelineStartUnix}` : null;
-    if (key === this.planKey) return;
-    this.planKey = key;
+  private displayedRoute(state: FlightStoreState): DisplayedRoute | null {
+    const { plan } = state;
+    if (plan) {
+      return {
+        key: `live|${plan.origin.iata}|${plan.destination.iata}|${plan.timelineStartUnix}`,
+        origin: plan.origin,
+        destination: plan.destination,
+        live: true,
+      };
+    }
+    const preview = this.options.preview;
+    if (preview && preview.origin.iata !== preview.destination.iata) {
+      return {
+        key: `preview|${preview.origin.iata}|${preview.destination.iata}`,
+        origin: preview.origin,
+        destination: preview.destination,
+        live: false,
+      };
+    }
+    return null;
+  }
+
+  private syncRoute(displayed: DisplayedRoute | null): void {
+    const key = displayed?.key ?? null;
+    if (key === this.routeKey) return;
+    this.routeKey = key;
     this.lastProgress = -1;
+    this.nearAirport = null;
+    this.obstacles = { key: "", at: 0 };
     const routeSource = this.map.getSource<GeoJSONSource>("route");
-    const airportSource = this.map.getSource<GeoJSONSource>("airports");
-    if (!plan) {
+    if (!displayed) {
       this.route = null;
       routeSource?.setData({ type: "FeatureCollection", features: [] });
-      airportSource?.setData({ type: "FeatureCollection", features: [] });
+      this.map.getSource<GeoJSONSource>("airports")?.setData({ type: "FeatureCollection", features: [] });
       return;
     }
-    this.route = buildRouteGeometry(plan.origin.position, plan.destination.position, 256);
+    this.route = buildRouteGeometry(displayed.origin.position, displayed.destination.position, 256);
     routeSource?.setData({
       type: "Feature",
       properties: {},
       geometry: { type: "LineString", coordinates: this.route.coordinates },
     });
-    this.nearAirport = null;
-    this.obstacles = { key: "", at: 0 };
-    this.setAirports(plan, null);
+    this.setAirports(displayed, null);
     // A new flight restarts the tour from its first view.
     this.tour = { stage: null, index: 0, stepStart: 0 };
   }
 
   private updateRouteProgress(state: FlightStoreState): void {
-    const progress = this.route ? lineProgressAtKm(this.route, state.distanceFlownKm) : 0;
+    const progress = this.route && this.displayed?.live ? lineProgressAtKm(this.route, state.distanceFlownKm) : 0;
     if (Math.abs(progress - this.lastProgress) < 0.0001) return;
     this.lastProgress = progress;
     this.map.setPaintProperty("route-flown", "line-gradient", flownGradient(progress, "core"));
@@ -266,10 +309,10 @@ export class GlobeController {
     this.map.getSource<RasterTileSource>("daynight")?.setTiles([dayNightTileUrl(sun.lng, sun.lat)]);
   }
 
-  private setAirports(plan: FlightPlan, near: string | null): void {
+  private setAirports(route: { origin: Airport; destination: Airport }, near: string | null): void {
     this.map.getSource<GeoJSONSource>("airports")?.setData({
       type: "FeatureCollection",
-      features: [plan.origin, plan.destination].map((a, i) => ({
+      features: [route.origin, route.destination].map((a, i) => ({
         type: "Feature" as const,
         properties: {
           code: a.iata,
@@ -286,20 +329,21 @@ export class GlobeController {
 
   /** Keeps labels clear of the aircraft and the two airport dots. */
   private updateObstacles(state: FlightStoreState, now: number): void {
-    const { plan, currentPosition: pos } = state;
-    const key = plan && pos ? `${plan.origin.iata}${plan.destination.iata}${pos.lat.toFixed(2)},${pos.lng.toFixed(2)}` : "";
+    const route = this.displayed;
+    const pos = route?.live ? state.currentPosition : null;
+    const key = route ? `${route.key}|${pos ? `${pos.lat.toFixed(2)},${pos.lng.toFixed(2)}` : ""}` : "";
     if (key === this.obstacles.key || now - this.obstacles.at < OBSTACLE_UPDATE_MS) return;
     this.obstacles = { key, at: now };
-    if (plan && pos) {
+    if (route && pos) {
       const near =
-        haversineKm(pos, plan.origin.position) < NEAR_AIRPORT_KM
-          ? plan.origin.iata
-          : haversineKm(pos, plan.destination.position) < NEAR_AIRPORT_KM
-            ? plan.destination.iata
+        haversineKm(pos, route.origin.position) < NEAR_AIRPORT_KM
+          ? route.origin.iata
+          : haversineKm(pos, route.destination.position) < NEAR_AIRPORT_KM
+            ? route.destination.iata
             : null;
       if (near !== this.nearAirport) {
         this.nearAirport = near;
-        this.setAirports(plan, near);
+        this.setAirports(route, near);
       }
     }
     const point = (p: LatLng, px: number) => ({
@@ -307,17 +351,11 @@ export class GlobeController {
       properties: { size: px / OBSTACLE_IMAGE_PX },
       geometry: { type: "Point" as const, coordinates: [p.lng, p.lat] },
     });
-    this.map.getSource<GeoJSONSource>("obstacles")?.setData({
-      type: "FeatureCollection",
-      features:
-        plan && pos
-          ? [
-              point(pos, AIRCRAFT_OBSTACLE_PX),
-              point(plan.origin.position, AIRPORT_OBSTACLE_PX),
-              point(plan.destination.position, AIRPORT_OBSTACLE_PX),
-            ]
-          : [],
-    });
+    const features = route
+      ? [point(route.origin.position, AIRPORT_OBSTACLE_PX), point(route.destination.position, AIRPORT_OBSTACLE_PX)]
+      : [];
+    if (pos) features.unshift(point(pos, AIRCRAFT_OBSTACLE_PX));
+    this.map.getSource<GeoJSONSource>("obstacles")?.setData({ type: "FeatureCollection", features });
   }
 
   private updateAircraft(state: FlightStoreState): void {
@@ -406,16 +444,30 @@ export class GlobeController {
     }
 
     let target: CameraPose;
-    if (!state.plan || !state.currentPosition || !state.origin || !state.destination) {
-      if (this.activeMode !== null) {
-        this.activeMode = null;
-        this.transition = { from: this.currentPose(), start: now, duration: TRANSITION_MS };
-      }
+    const live = state.plan !== null && state.currentPosition !== null && state.origin !== null && state.destination !== null;
+    const preview = !live && this.displayed && !this.displayed.live ? this.displayed : null;
+    const subject = live ? "live" : (preview?.key ?? "idle");
+    if (subject !== this.subject) {
+      this.subject = subject;
+      this.activeMode = null;
+      this.transition = { from: this.currentPose(), start: now, duration: TRANSITION_MS };
+    }
+    if (preview) {
+      target = poseForMode("overview", {
+        aircraft: preview.origin.position,
+        headingDeg: 0,
+        origin: preview.origin.position,
+        destination: preview.destination.position,
+        viewport: this.framedViewport(),
+        screen: this.screenSize(),
+        timeSec: now / 1000,
+      });
+    } else if (!live || !state.currentPosition || !state.origin || !state.destination) {
       target = this.idlePose(now);
     } else {
       const mode = this.desiredMode(state, now);
       if (mode !== this.activeMode) {
-        this.transition = { from: this.currentPose(), start: now, duration: this.activeMode === null ? 1800 : TRANSITION_MS };
+        if (this.activeMode !== null) this.transition = { from: this.currentPose(), start: now, duration: TRANSITION_MS };
         this.activeMode = mode;
         this.options.onActiveModeChange?.(mode);
       }

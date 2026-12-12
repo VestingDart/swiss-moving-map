@@ -23,7 +23,10 @@ export interface CameraContext {
   headingDeg: number;
   origin: LatLng;
   destination: LatLng;
+  /** The area the flight should be framed in: the screen minus the interface around it. */
   viewport: { width: number; height: number };
+  /** The whole screen. Sizes views where the globe may extend under the interface. Defaults to `viewport`. */
+  screen?: { width: number; height: number };
   /** Wall-clock seconds, for slow ambient motion such as an orbit. */
   timeSec: number;
 }
@@ -39,25 +42,27 @@ const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x
 /** Camera pose for one view mode. */
 export function poseForMode(mode: CameraMode, ctx: CameraContext): CameraPose {
   const minDim = Math.max(200, Math.min(ctx.viewport.width, ctx.viewport.height));
+  const screen = ctx.screen ?? ctx.viewport;
+  const screenMin = Math.max(minDim, Math.min(screen.width, screen.height));
   const { aircraft, headingDeg } = ctx;
   switch (mode) {
     case "overview": {
       const center = interpolateGreatCircle(ctx.origin, ctx.destination, 0.5);
       const halfAngle = centralAngleRad(ctx.origin, ctx.destination) / 2 + 0.06;
       const radius = (0.34 * minDim) / Math.sin(Math.min(halfAngle, Math.PI / 2));
-      const zoom = clamp(zoomForGlobeRadius(radius, center.lat), zoomForGlobeRadius(0.36 * minDim, center.lat), 6.4);
+      const zoom = clamp(zoomForGlobeRadius(radius, center.lat), zoomForGlobeRadius(0.36 * screenMin, center.lat), 6.4);
       return { center, zoom, bearing: 0, pitch: 0 };
     }
     case "globe": {
       const center = { lat: clamp(aircraft.lat, -35, 35), lng: aircraft.lng };
-      return { center, zoom: zoomForGlobeRadius(0.4 * minDim, center.lat), bearing: 0, pitch: 0 };
+      return { center, zoom: zoomForGlobeRadius(0.4 * screenMin, center.lat), bearing: 0, pitch: 0 };
     }
     case "follow":
       return { center: aircraft, zoom: 5.4, bearing: headingDeg, pitch: 52 };
     case "horizon":
       return { center: destinationPoint(aircraft, headingDeg, 140), zoom: 5.9, bearing: headingDeg, pitch: 76 };
     case "local":
-      return { center: aircraft, zoom: 6.6, bearing: 0, pitch: 0 };
+      return { center: aircraft, zoom: 6.1, bearing: 0, pitch: 0 };
     case "destination":
       return {
         center: ctx.destination,

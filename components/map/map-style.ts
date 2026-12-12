@@ -20,6 +20,10 @@ export const MAP_FONTS = {
 
 export const ACCENT = "#e5202e";
 
+/** Transparent square used to keep labels clear of the aircraft and airports. */
+export const OBSTACLE_IMAGE = "obstacle";
+export const OBSTACLE_IMAGE_PX = 32;
+
 const EMPTY_FC = { type: "FeatureCollection" as const, features: [] };
 
 /** Label text in the current display language, falling back to English. */
@@ -298,7 +302,7 @@ export function buildMapStyle({ lang, sunLng, sunLat, variant }: MapStyleOptions
         "text-font": MAP_FONTS.bold,
         "text-size": ["interpolate", ["linear"], ["zoom"], 1, 12, 6, 16],
         "text-variable-anchor": ["top", "bottom", "left", "right"],
-        "text-radial-offset": 1.1,
+        "text-radial-offset": ["case", ["==", ["get", "near"], 1], 2.4, 1.1],
         "text-allow-overlap": true,
         "text-ignore-placement": false,
       },
@@ -309,6 +313,22 @@ export function buildMapStyle({ lang, sunLng, sunLat, variant }: MapStyleOptions
       },
     },
   );
+
+  // Invisible boxes around the aircraft and the two airports. This layer is
+  // on top, so it is placed first and the labels below give way to it.
+  layers.push({
+    id: "obstacles",
+    type: "symbol",
+    source: "obstacles",
+    layout: {
+      "icon-image": OBSTACLE_IMAGE,
+      "icon-size": ["get", "size"],
+      "icon-allow-overlap": true,
+      "icon-ignore-placement": false,
+      "icon-padding": 0,
+    },
+    paint: { "icon-opacity": 0 },
+  });
 
   return {
     version: 8,
@@ -334,6 +354,7 @@ export function buildMapStyle({ lang, sunLng, sunLat, variant }: MapStyleOptions
       graticule: { type: "geojson", data: graticule(15) },
       route: { type: "geojson", data: EMPTY_FC, lineMetrics: true },
       airports: { type: "geojson", data: EMPTY_FC },
+      obstacles: { type: "geojson", data: EMPTY_FC },
     },
     layers,
   };

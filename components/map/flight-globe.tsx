@@ -3,7 +3,7 @@
 import { useEffect, useRef } from "react";
 import type { Lang } from "@/lib/flight/types";
 import type { CameraMode, CameraSetting } from "@/lib/map/camera";
-import type { GlobeController, GlobeVariant, MapLibreModule } from "./globe-controller";
+import { NO_INSETS, type GlobeController, type GlobeVariant, type MapLibreModule, type ViewInsets } from "./globe-controller";
 import "maplibre-gl/dist/maplibre-gl.css";
 
 export interface FlightGlobeProps {
@@ -11,6 +11,8 @@ export interface FlightGlobeProps {
   camera: CameraSetting;
   variant?: GlobeVariant;
   interactive?: boolean;
+  /** Screen fractions covered by the interface; the camera frames the flight in the rest. */
+  insets?: ViewInsets;
   /** Reports which view the automatic tour is showing. */
   onActiveModeChange?: (mode: CameraMode) => void;
   className?: string;
@@ -39,18 +41,21 @@ export function FlightGlobe({
   camera,
   variant = "cabin",
   interactive = true,
+  insets = NO_INSETS,
   onActiveModeChange,
   className,
 }: FlightGlobeProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<GlobeController | null>(null);
-  const latest = useRef({ lang, camera, onActiveModeChange });
+  const latest = useRef({ lang, camera, insets, onActiveModeChange });
+  const { top, right, bottom, left } = insets;
 
   useEffect(() => {
-    latest.current = { lang, camera, onActiveModeChange };
+    latest.current = { lang, camera, insets: { top, right, bottom, left }, onActiveModeChange };
     controllerRef.current?.setLang(lang);
     controllerRef.current?.setCamera(camera);
-  }, [lang, camera, onActiveModeChange]);
+    controllerRef.current?.setInsets({ top, right, bottom, left });
+  }, [lang, camera, top, right, bottom, left, onActiveModeChange]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -66,6 +71,7 @@ export function FlightGlobe({
         camera: latest.current.camera,
         variant,
         interactive,
+        insets: latest.current.insets,
         onActiveModeChange: (mode) => latest.current.onActiveModeChange?.(mode),
       });
     })();

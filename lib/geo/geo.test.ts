@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { areaAt, areaName, buildAreaIndex, overflownAreas, type AreaCollectionJson } from "./areas";
+import { areaAt, areaName, areaNear, buildAreaIndex, overflownAreas, type AreaCollectionJson } from "./areas";
 import { nearest, parsePeaks, parsePlaces, peakWeight, placeName, placeWeight, relativeSide } from "./places";
 import type { LabelsJson, PlacesJson } from "./places";
 import { ZRH, JFK, SIN, GVA } from "@/lib/flight/test/fixtures";
@@ -31,6 +31,19 @@ describe("areaAt", () => {
     const atlantic = areaAt(index, { lat: 45, lng: -35 });
     expect(atlantic?.kind).toBe("ocean");
     expect(areaName(atlantic!, "de")).toBe("Nordatlantik");
+  });
+});
+
+describe("areaNear", () => {
+  it("names the coast for waters that fall between the simplified polygons", () => {
+    const longIslandSound = { lat: 41.05, lng: -73.1 };
+    expect(areaAt(index, longIslandSound)).toBeNull();
+    expect(areaNear(index, longIslandSound)?.names.n).toBe("United States");
+  });
+
+  it("returns exact matches unchanged", () => {
+    expect(areaNear(index, { lat: 46.8, lng: 8.2 })?.iso).toBe("CH");
+    expect(areaNear(index, { lat: 45, lng: -35 })?.kind).toBe("ocean");
   });
 });
 

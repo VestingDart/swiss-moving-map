@@ -48,7 +48,7 @@ function buildRelief(height: Raster): Raster {
   const ly = Math.SQRT1_2 * Math.SQRT1_2;
   const lz = Math.SQRT1_2;
   const flat = lz;
-  const exaggeration = 2.2;
+  const exaggeration = 1.8;
   for (let y = 0; y < h; y++) {
     const lat = 90 - ((y + 0.5) / h) * 180;
     const xScale = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
@@ -90,6 +90,36 @@ let colU = new Float32Array(0);
 let colCos = new Float32Array(0);
 let colLng = new Float32Array(0);
 
+/** Per-column bilinear sampling positions in one source raster: left/right pixel and weight. */
+interface Columns {
+  i0: Int32Array;
+  i1: Int32Array;
+  f: Float32Array;
+}
+const emptyColumns = (): Columns => ({ i0: new Int32Array(0), i1: new Int32Array(0), f: new Float32Array(0) });
+let nightCols = emptyColumns();
+let reliefCols = emptyColumns();
+
+function fillColumns(cols: Columns, size: number, width: number): Columns {
+  const out = cols.f.length === size ? cols : { i0: new Int32Array(size), i1: new Int32Array(size), f: new Float32Array(size) };
+  for (let px = 0; px < size; px++) {
+    const u = ((colLng[px] + 180) / 360) * width - 0.5;
+    const u0 = Math.floor(u);
+    out.f[px] = u - u0;
+    out.i0[px] = ((u0 % width) + width) % width;
+    out.i1[px] = (out.i0[px] + 1) % width;
+  }
+  return out;
+}
+
+/** Bilinear sampling rows for latitude `lat` in a raster of height `height`. */
+function rowsFor(lat: number, height: number): [number, number, number] {
+  const v = ((90 - lat) / 180) * height - 0.5;
+  const v0 = Math.max(0, Math.min(height - 1, Math.floor(v)));
+  const v1 = Math.min(height - 1, v0 + 1);
+  return [v0, v1, Math.max(0, Math.min(1, v - v0))];
+}
+
 const DEG = Math.PI / 180;
 
 function renderTile(z: number, x: number, y: number, sunLng: number, sunLat: number, size: number): ImageBitmap {
@@ -121,6 +151,8 @@ function renderTile(z: number, x: number, y: number, sunLng: number, sunLat: num
     colCos[px] = Math.cos(hourAngle);
     colLng[px] = lng;
   }
+  nightCols = fillColumns(nightCols, size, nW);
+  if (relief) reliefCols = fillColumns(reliefCols, size, relief.width);
 
   for (let py = 0; py < size; py++) {
     const mercY = Math.PI * (1 - (2 * (y + (py + 0.5) / size)) / n);
@@ -131,8 +163,12 @@ function renderTile(z: number, x: number, y: number, sunLng: number, sunLat: num
     const v0 = Math.max(0, Math.min(dH - 1, Math.floor(vDay)));
     const v1 = Math.min(dH - 1, v0 + 1);
     const fv = Math.max(0, Math.min(1, vDay - v0));
-    const vNight = Math.max(0, Math.min(nH - 1, Math.round(((90 - lat) / 180) * nH - 0.5)));
-    const vRelief = relief ? Math.max(0, Math.min(relief.height - 1, Math.round(((90 - lat) / 180) * relief.height - 0.5))) : 0;
+    const [n0, n1, nf] = rowsFor(lat, nH);
+    const nRow0 = n0 * nW;
+    const nRow1 = n1 * nW;
+    const [r0, r1, rf] = relief ? rowsFor(lat, relief.height) : [0, 0, 0];
+    const rRow0 = relief ? r0 * relief.width : 0;
+    const rRow1 = relief ? r1 * relief.width : 0;
 
     for (let px = 0; px < size; px++) {
       // ── Day: bilinear sample of the Blue Marble ──
@@ -156,9 +192,13 @@ function renderTile(z: number, x: number, y: number, sunLng: number, sunLat: num
 
       // ── Relief shading (land only, height map is 0 at sea level) ──
       if (relief) {
-        const ur = Math.round(((colLng[px] + 180) / 360) * relief.width - 0.5);
-        const ri = (vRelief * relief.width + ((ur % relief.width) + relief.width) % relief.width) * 4;
-        const shade = relief.data[ri] / 128;
+        const rd = relief.data;
+        const ra = reliefCols.i0[px];
+        const rb = reliefCols.i1[px];
+        const rw = reliefCols.f[px];
+        const top = rd[(rRow0 + ra) * 4] * (1 - rw) + rd[(rRow0 + rb) * 4] * rw;
+        const bottom = rd[(rRow1 + ra) * 4] * (1 - rw) + rd[(rRow1 + rb) * 4] * rw;
+        const shade = (top * (1 - rf) + bottom * rf) / 128;
         r *= shade;
         g *= shade;
         b *= shade;
@@ -175,16 +215,28 @@ function renderTile(z: number, x: number, y: number, sunLng: number, sunLat: num
       g *= dim * (1 - golden * 0.1);
       b *= dim * (1 - golden * 0.32);
 
-      // ── Night lights: nearest sample of the Black Marble, boosted ──
+      // ── Night lights: bilinear sample of the Black Marble, boosted ──
       if (lightsW > 0.001) {
-        const un = Math.round(((colLng[px] + 180) / 360) * nW - 0.5);
-        const ni = (vNight * nW + ((un % nW) + nW) % nW) * 4;
         const nd = night.data;
-        const glow = LIGHTS_CURVE[nd[ni]] * 1.15;
+        const a = nightCols.i0[px];
+        const c = nightCols.i1[px];
+        const w = nightCols.f[px];
+        const j00 = (nRow0 + a) * 4;
+        const j01 = (nRow0 + c) * 4;
+        const j10 = (nRow1 + a) * 4;
+        const j11 = (nRow1 + c) * 4;
+        const k00 = (1 - w) * (1 - nf);
+        const k01 = w * (1 - nf);
+        const k10 = (1 - w) * nf;
+        const k11 = w * nf;
+        const nr = nd[j00] * k00 + nd[j01] * k01 + nd[j10] * k10 + nd[j11] * k11;
+        const ng = nd[j00 + 1] * k00 + nd[j01 + 1] * k01 + nd[j10 + 1] * k10 + nd[j11 + 1] * k11;
+        const nb = nd[j00 + 2] * k00 + nd[j01 + 2] * k01 + nd[j10 + 2] * k10 + nd[j11 + 2] * k11;
+        const glow = LIGHTS_CURVE[Math.round(nr)] * 1.15;
         // Faint moonlit terrain from the image itself, a navy ambient, and the lights.
-        r += (nd[ni] * 0.18 + 3 + LIGHT_RGB[0] * glow) * lightsW;
-        g += (nd[ni + 1] * 0.3 + 7 + LIGHT_RGB[1] * glow) * lightsW;
-        b += (nd[ni + 2] * 0.42 + 18 + LIGHT_RGB[2] * glow) * lightsW;
+        r += (nr * 0.18 + 3 + LIGHT_RGB[0] * glow) * lightsW;
+        g += (ng * 0.3 + 7 + LIGHT_RGB[1] * glow) * lightsW;
+        b += (nb * 0.42 + 18 + LIGHT_RGB[2] * glow) * lightsW;
       }
 
       const o = (py * size + px) * 4;

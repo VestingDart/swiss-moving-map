@@ -5,7 +5,7 @@
 // the JSON once and builds an index.
 
 import type { Lang, LatLng } from "@/lib/flight/types";
-import { haversineKm, interpolateGreatCircle } from "@/lib/flight/route";
+import { destinationPoint, haversineKm, interpolateGreatCircle } from "@/lib/flight/route";
 
 export type AreaKind = "country" | "sea" | "ocean";
 
@@ -101,6 +101,26 @@ export function areaContains(area: Area, point: LatLng): boolean {
 export function areaAt(index: AreaIndex, point: LatLng): Area | null {
   for (const group of [index.countries, index.seas, index.oceans]) {
     for (const area of group) if (areaContains(area, point)) return area;
+  }
+  return null;
+}
+
+/**
+ * Like `areaAt`, but for points that fall between the simplified polygons —
+ * coastal waters, narrow sounds, small islands — it looks around the point
+ * (rings of `radiiKm` in eight directions) and returns the nearest country,
+ * else the nearest sea or ocean.
+ */
+export function areaNear(index: AreaIndex, point: LatLng, radiiKm: readonly number[] = [12, 30, 60]): Area | null {
+  const exact = areaAt(index, point);
+  if (exact) return exact;
+  for (const group of [index.countries, index.seas, index.oceans]) {
+    for (const radius of radiiKm) {
+      for (let bearing = 0; bearing < 360; bearing += 45) {
+        const probe = destinationPoint(point, bearing, radius);
+        for (const area of group) if (areaContains(area, probe)) return area;
+      }
+    }
   }
   return null;
 }

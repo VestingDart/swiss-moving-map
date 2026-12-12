@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { getFlightEngine, type FlightEngine } from "@/lib/flight/engine";
 import { getAirport } from "@/lib/airports/data";
+import { useFlightStore, type FlightStoreState } from "@/lib/stores/flight-store";
 
 declare global {
   interface Window {
@@ -10,6 +11,8 @@ declare global {
     swissMovingMap?: {
       engine: FlightEngine;
       getAirport: typeof getAirport;
+      /** Read-only snapshot of the shared flight state. */
+      getState: () => FlightStoreState;
       /** Live MapLibre instances on the page, for screenshot scripts. */
       maps?: unknown[];
     };
@@ -24,7 +27,7 @@ declare global {
 export function SimulationRuntime() {
   useEffect(() => {
     const engine = getFlightEngine();
-    window.swissMovingMap = { ...window.swissMovingMap, engine, getAirport };
+    window.swissMovingMap = { ...window.swissMovingMap, engine, getAirport, getState: useFlightStore.getState };
     return engine.mount();
   }, []);
   return null;

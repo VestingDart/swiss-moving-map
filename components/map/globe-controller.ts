@@ -13,6 +13,7 @@ import type { Lang, LatLng } from "@/lib/flight/types";
 import type { FlightPlan } from "@/lib/flight/plan";
 import { useFlightStore, type FlightStoreState } from "@/lib/stores/flight-store";
 import { subsolarPoint } from "@/lib/flight/sun";
+import { haversineKm } from "@/lib/flight/route";
 import {
   TOUR,
   blendPose,
@@ -28,16 +29,32 @@ import {
 import { buildRouteGeometry, lineProgressAtKm, type RouteGeometry } from "@/lib/map/route-geometry";
 import { createAircraftElement } from "./aircraft-marker";
 import { DAY_NIGHT_PROTOCOL, dayNightProtocol, dayNightTileUrl } from "./day-night-protocol";
-import { buildMapStyle, flownGradient } from "./map-style";
+import { OBSTACLE_IMAGE, OBSTACLE_IMAGE_PX, buildMapStyle, flownGradient } from "./map-style";
 
 export type MapLibreModule = typeof import("maplibre-gl");
 export type GlobeVariant = "cabin" | "crew" | "cockpit";
+
+/**
+ * Parts of the screen covered by the interface, as fractions of its width
+ * (left, right) and height (top, bottom). The camera frames the flight in
+ * the area that stays free; the globe itself may extend under the panels.
+ */
+export interface ViewInsets {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export const NO_INSETS: ViewInsets = { top: 0, right: 0, bottom: 0, left: 0 };
+const SIDES = ["top", "right", "bottom", "left"] as const;
 
 export interface GlobeOptions {
   lang: Lang;
   camera: CameraSetting;
   variant: GlobeVariant;
   interactive: boolean;
+  insets: ViewInsets;
   onActiveModeChange?: (mode: CameraMode) => void;
   onReady?: () => void;
 }
@@ -47,8 +64,31 @@ const USER_HOLD_MS = 25_000;
 /** Re-render the day/night imagery at most this often, and only if the sun moved. */
 const SUN_UPDATE_MS = 1000;
 const SUN_STEP_DEG = 0.4;
+/** Time constant for easing the framing when panels appear or disappear. */
+const PADDING_EASE_MS = 600;
+/** Label-free box around the aircraft and the airports, in px. */
+const AIRCRAFT_OBSTACLE_PX = 64;
+const AIRPORT_OBSTACLE_PX = 18;
+const OBSTACLE_UPDATE_MS = 400;
+const NEAR_AIRPORT_KM = 30;
 
 let protocolRegistered = false;
+
+/**
+ * Works around a race in MapLibre's raster tile source (5.x): `loadTile()`
+ * creates `tile.abortController`, then awaits `transformRequest()` before
+ * passing the controller on. If the tile is aborted in that gap, `abortTile()`
+ * deletes the controller and the image request is queued without one, which
+ * throws inside MapLibre's image queue. Relighting the globe aborts tiles
+ * often, so abort without deleting: a request that is already aborted is then
+ * skipped by the queue as intended.
+ */
+function guardTileAborts(source: RasterTileSource | undefined): void {
+  if (!source) return;
+  source.abortTile = async (tile: { abortController?: AbortController }) => {
+    tile.abortController?.abort();
+  };
+}
 
 export class GlobeController {
   private readonly map: MapLibreMap;
@@ -71,6 +111,10 @@ export class GlobeController {
   private markerVisible = false;
 
   private sun: { lng: number; lat: number; at: number } | null = null;
+  private padding: ViewInsets = { ...NO_INSETS };
+  private lastFrame = 0;
+  private obstacles: { key: string; at: number } = { key: "", at: 0 };
+  private nearAirport: string | null = null;
 
   constructor(lib: MapLibreModule, container: HTMLElement, options: GlobeOptions) {
     this.options = { ...options };
@@ -108,8 +152,14 @@ export class GlobeController {
     this.map.on("rotatestart", hold);
     this.map.on("pitchstart", hold);
 
+    this.map.on("styleimagemissing", (event) => {
+      if (event.id !== OBSTACLE_IMAGE || this.map.hasImage(OBSTACLE_IMAGE)) return;
+      const size = OBSTACLE_IMAGE_PX;
+      this.map.addImage(OBSTACLE_IMAGE, { width: size, height: size, data: new Uint8Array(size * size * 4) });
+    });
     this.map.once("load", () => {
       this.loaded = true;
+      guardTileAborts(this.map.getSource<RasterTileSource>("daynight"));
     });
     this.map.once("idle", () => {
       container.dataset.ready = "true";
@@ -138,6 +188,10 @@ export class GlobeController {
     if (setting === "auto") this.tour = { stage: null, index: 0, stepStart: 0 };
   }
 
+  setInsets(insets: ViewInsets): void {
+    this.options.insets = { ...insets };
+  }
+
   destroy(): void {
     this.destroyed = true;
     cancelAnimationFrame(this.frame);
@@ -158,9 +212,12 @@ export class GlobeController {
       this.syncPlan(state.plan);
       this.updateRouteProgress(state);
       this.updateSun(state, now);
+      this.updateObstacles(state, now);
     }
     this.updateAircraft(state);
+    this.updatePadding(now);
     this.updateCamera(state, now);
+    this.lastFrame = now;
   };
 
   private syncPlan(plan: FlightPlan | null): void {
@@ -182,19 +239,9 @@ export class GlobeController {
       properties: {},
       geometry: { type: "LineString", coordinates: this.route.coordinates },
     });
-    airportSource?.setData({
-      type: "FeatureCollection",
-      features: [plan.origin, plan.destination].map((a, i) => ({
-        type: "Feature" as const,
-        properties: {
-          code: a.iata,
-          role: i === 0 ? "origin" : "destination",
-          n: a.city,
-          ...(a.cityNames ?? {}),
-        },
-        geometry: { type: "Point" as const, coordinates: [a.position.lng, a.position.lat] },
-      })),
-    });
+    this.nearAirport = null;
+    this.obstacles = { key: "", at: 0 };
+    this.setAirports(plan, null);
     // A new flight restarts the tour from its first view.
     this.tour = { stage: null, index: 0, stepStart: 0 };
   }
@@ -217,6 +264,60 @@ export class GlobeController {
     }
     this.sun = { lng: sun.lng, lat: sun.lat, at: now };
     this.map.getSource<RasterTileSource>("daynight")?.setTiles([dayNightTileUrl(sun.lng, sun.lat)]);
+  }
+
+  private setAirports(plan: FlightPlan, near: string | null): void {
+    this.map.getSource<GeoJSONSource>("airports")?.setData({
+      type: "FeatureCollection",
+      features: [plan.origin, plan.destination].map((a, i) => ({
+        type: "Feature" as const,
+        properties: {
+          code: a.iata,
+          role: i === 0 ? "origin" : "destination",
+          // While the aircraft stands on this airport, its label moves out from under the aircraft.
+          near: a.iata === near ? 1 : 0,
+          n: a.city,
+          ...(a.cityNames ?? {}),
+        },
+        geometry: { type: "Point" as const, coordinates: [a.position.lng, a.position.lat] },
+      })),
+    });
+  }
+
+  /** Keeps labels clear of the aircraft and the two airport dots. */
+  private updateObstacles(state: FlightStoreState, now: number): void {
+    const { plan, currentPosition: pos } = state;
+    const key = plan && pos ? `${plan.origin.iata}${plan.destination.iata}${pos.lat.toFixed(2)},${pos.lng.toFixed(2)}` : "";
+    if (key === this.obstacles.key || now - this.obstacles.at < OBSTACLE_UPDATE_MS) return;
+    this.obstacles = { key, at: now };
+    if (plan && pos) {
+      const near =
+        haversineKm(pos, plan.origin.position) < NEAR_AIRPORT_KM
+          ? plan.origin.iata
+          : haversineKm(pos, plan.destination.position) < NEAR_AIRPORT_KM
+            ? plan.destination.iata
+            : null;
+      if (near !== this.nearAirport) {
+        this.nearAirport = near;
+        this.setAirports(plan, near);
+      }
+    }
+    const point = (p: LatLng, px: number) => ({
+      type: "Feature" as const,
+      properties: { size: px / OBSTACLE_IMAGE_PX },
+      geometry: { type: "Point" as const, coordinates: [p.lng, p.lat] },
+    });
+    this.map.getSource<GeoJSONSource>("obstacles")?.setData({
+      type: "FeatureCollection",
+      features:
+        plan && pos
+          ? [
+              point(pos, AIRCRAFT_OBSTACLE_PX),
+              point(plan.origin.position, AIRPORT_OBSTACLE_PX),
+              point(plan.destination.position, AIRPORT_OBSTACLE_PX),
+            ]
+          : [],
+    });
   }
 
   private updateAircraft(state: FlightStoreState): void {
@@ -255,11 +356,41 @@ export class GlobeController {
     return steps[this.tour.index].mode;
   }
 
-  private idlePose(now: number): CameraPose {
+  private screenSize(): { width: number; height: number } {
     const canvas = this.map.getCanvas();
-    const minDim = Math.min(canvas.clientWidth, canvas.clientHeight) || 800;
-    const center: LatLng = { lat: 28, lng: ((8.5 + now * 0.002 + 180) % 360) - 180 };
-    return { center, zoom: zoomForGlobeRadius(0.36 * minDim, center.lat), bearing: 0, pitch: 0 };
+    return { width: canvas.clientWidth || 1280, height: canvas.clientHeight || 720 };
+  }
+
+  /** Eases the framing towards the current insets, in px. */
+  private updatePadding(now: number): void {
+    const { width, height } = this.screenSize();
+    const insets = this.options.insets;
+    const target: ViewInsets = {
+      top: insets.top * height,
+      right: insets.right * width,
+      bottom: insets.bottom * height,
+      left: insets.left * width,
+    };
+    const dt = this.lastFrame ? Math.min(now - this.lastFrame, 100) : PADDING_EASE_MS * 10;
+    const k = 1 - Math.exp(-dt / PADDING_EASE_MS);
+    for (const side of SIDES) {
+      const next = this.padding[side] + (target[side] - this.padding[side]) * k;
+      this.padding[side] = Math.abs(next - target[side]) < 0.5 ? target[side] : next;
+    }
+  }
+
+  /** The part of the screen left free by the interface. */
+  private framedViewport(): { width: number; height: number } {
+    const { width, height } = this.screenSize();
+    const p = this.padding;
+    return { width: Math.max(200, width - p.left - p.right), height: Math.max(200, height - p.top - p.bottom) };
+  }
+
+  private idlePose(now: number): CameraPose {
+    const screen = this.screenSize();
+    const minDim = Math.min(screen.width, screen.height);
+    const center: LatLng = { lat: 24, lng: ((8.5 + now * 0.002 + 180) % 360) - 180 };
+    return { center, zoom: zoomForGlobeRadius(0.4 * minDim, center.lat), bearing: 0, pitch: 0 };
   }
 
   private updateCamera(state: FlightStoreState, now: number): void {
@@ -288,13 +419,13 @@ export class GlobeController {
         this.activeMode = mode;
         this.options.onActiveModeChange?.(mode);
       }
-      const canvas = this.map.getCanvas();
       target = poseForMode(mode, {
         aircraft: state.currentPosition,
         headingDeg: state.headingDeg,
         origin: state.origin.position,
         destination: state.destination.position,
-        viewport: { width: canvas.clientWidth || 1280, height: canvas.clientHeight || 720 },
+        viewport: this.framedViewport(),
+        screen: this.screenSize(),
         timeSec: now / 1000,
       });
     }
@@ -310,6 +441,7 @@ export class GlobeController {
       zoom: pose.zoom,
       bearing: pose.bearing,
       pitch: pose.pitch,
+      padding: { ...this.padding },
     });
   }
 }

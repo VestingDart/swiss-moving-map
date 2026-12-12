@@ -1,0 +1,80 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { areaAt, areaName, buildAreaIndex, overflownAreas, type AreaCollectionJson } from "./areas";
+import { nearest, parsePeaks, parsePlaces, peakWeight, placeName, placeWeight, relativeSide } from "./places";
+import type { LabelsJson, PlacesJson } from "./places";
+import { ZRH, JFK, SIN, GVA } from "@/lib/flight/test/fixtures";
+
+const geo = (file: string) => JSON.parse(readFileSync(path.join(__dirname, "../../public/geo", file), "utf8"));
+const index = buildAreaIndex(geo("areas.json") as AreaCollectionJson);
+const places = parsePlaces(geo("places.json") as PlacesJson);
+const peaks = parsePeaks(geo("labels.json") as LabelsJson);
+
+describe("areaAt", () => {
+  it("finds countries in all four languages", () => {
+    const ch = areaAt(index, { lat: 46.8, lng: 8.2 });
+    expect(ch?.iso).toBe("CH");
+    expect(areaName(ch!, "de")).toBe("Schweiz");
+    expect(areaName(ch!, "fr")).toBe("Suisse");
+    expect(areaName(ch!, "it")).toBe("Svizzera");
+    expect(areaName(ch!, "en")).toBe("Switzerland");
+  });
+
+  it("prefers a sea over the ocean around it", () => {
+    expect(areaAt(index, { lat: 56, lng: 3 })?.names.n).toBe("North Sea");
+    expect(areaAt(index, { lat: 58, lng: -55 })?.names.n).toBe("Labrador Sea");
+    expect(areaAt(index, { lat: 35, lng: 18 })?.kind).toBe("sea"); // Mediterranean / Ionian
+  });
+
+  it("finds the open ocean", () => {
+    const atlantic = areaAt(index, { lat: 45, lng: -35 });
+    expect(atlantic?.kind).toBe("ocean");
+    expect(areaName(atlantic!, "de")).toBe("Nordatlantik");
+  });
+});
+
+describe("overflownAreas", () => {
+  it("lists countries and seas from Zurich to New York in order", () => {
+    const seq = overflownAreas(index, ZRH.position, JFK.position).map((s) => s.area.names.n);
+    expect(seq[0]).toBe("Switzerland");
+    expect(seq).toContain("North Atlantic Ocean");
+    expect(seq[seq.length - 1]).toBe("United States of America");
+    expect(seq.indexOf("France")).toBeLessThan(seq.indexOf("North Atlantic Ocean"));
+  });
+
+  it("covers the whole route without gaps on a long-haul flight", () => {
+    const seq = overflownAreas(index, ZRH.position, SIN.position);
+    expect(seq.length).toBeGreaterThan(5);
+    for (let i = 1; i < seq.length; i++) expect(seq[i].startKm).toBeGreaterThanOrEqual(seq[i - 1].endKm);
+  });
+});
+
+describe("nearest places", () => {
+  it("names the big cities near the aircraft and on which side", () => {
+    // Over Lake Neuchâtel, flying north-east towards Zurich.
+    const near = nearest(places, { lat: 46.9, lng: 6.85 }, 45, { maxKm: 120, limit: 3, weight: placeWeight });
+    const names = near.map((n) => n.item.names.n);
+    expect(names).toContain("Bern");
+    const bern = near.find((n) => n.item.names.n === "Bern")!;
+    expect(bern.distanceKm).toBeGreaterThan(30);
+    expect(bern.distanceKm).toBeLessThan(60);
+    expect(bern.side).toBe("right");
+  });
+
+  it("finds the Matterhorn from the Rhone valley", () => {
+    const near = nearest(peaks, GVA.position, 90, { maxKm: 200, limit: 5, weight: peakWeight });
+    const names = near.map((n) => placeName(n.item.names, "it"));
+    expect(names).toContain("Monte Bianco");
+  });
+});
+
+describe("relativeSide", () => {
+  it("classifies bearings relative to the track", () => {
+    expect(relativeSide(90, 95)).toBe("ahead");
+    expect(relativeSide(90, 180)).toBe("right");
+    expect(relativeSide(90, 0)).toBe("left");
+    expect(relativeSide(10, 200)).toBe("behind");
+    expect(relativeSide(350, 20)).toBe("ahead");
+  });
+});

@@ -1,11 +1,13 @@
 import type { LatLng } from "./types";
+import { aircraftForDistance, buildFlightProfile } from "./performance";
 
 // Mean Earth radius in km (IUGG R1 ≈ 6371.0088 km, rounded).
 // The Earth is an oblate spheroid, but for a moving-map display ~0.5% error
 // is well within tolerance — this is UI, not navigation.
-const EARTH_RADIUS_KM = 6371;
+export const EARTH_RADIUS_KM = 6371;
 
 const toRad = (deg: number): number => (deg * Math.PI) / 180;
+const toDeg = (rad: number): number => (rad * 180) / Math.PI;
 
 // Great-circle distance in km between two points using the Haversine formula.
 //
@@ -130,9 +132,137 @@ export function greatCirclePoints(a: LatLng, b: LatLng, n: number): LatLng[] {
   return result;
 }
 
-// TODO: Implement — rough estimate of total flight time in minutes for a given distance
+/**
+ * Estimated **block time** (off-block → on-block, i.e. pushback to arrival at
+ * the gate) in minutes for a route of the given great-circle distance.
+ *
+ * Not simply `distance / cruise speed`: short hops are dominated by taxi,
+ * climb and descent, long hauls by cruise. The estimate runs the same flight
+ * profile the simulation flies (`buildFlightProfile` in `performance.ts`) for
+ * a generic aircraft of the matching category, with sea-level airports and
+ * no wind. See docs/math.md §7 for the model and the sanity-bench values.
+ */
 export function estimateFlightTimeMinutes(distanceKm: number): number {
-  throw new Error("Not implemented");
+  if (!(distanceKm > 0)) return 0;
+  const profile = buildFlightProfile(distanceKm, {
+    cruiseAltitudeFt: cruiseAltitudeForDistance(distanceKm),
+    aircraft: aircraftForDistance(distanceKm),
+  });
+  return (profile.onBlockSec - profile.offBlockSec) / 60;
+}
+
+/** Angular distance (central angle) between two points, in radians. */
+export function centralAngleRad(a: LatLng, b: LatLng): number {
+  const phi1 = toRad(a.lat);
+  const phi2 = toRad(b.lat);
+  const h =
+    Math.sin((phi2 - phi1) / 2) ** 2 +
+    Math.cos(phi1) * Math.cos(phi2) * Math.sin(toRad(b.lng - a.lng) / 2) ** 2;
+  return 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - Math.min(1, h)));
+}
+
+/**
+ * The single point a fraction `f` ∈ [0, 1] of the way along the great circle
+ * from `a` to `b` (Slerp, see docs/math.md §4). `greatCirclePoints` samples
+ * many of these; the simulation needs exactly one per frame.
+ */
+export function interpolateGreatCircle(a: LatLng, b: LatLng, f: number): LatLng {
+  const delta = centralAngleRad(a, b);
+  if (delta === 0) return { lat: a.lat, lng: a.lng };
+  if (f <= 0) return { lat: a.lat, lng: a.lng };
+  if (f >= 1) return { lat: b.lat, lng: b.lng };
+
+  const phi1 = toRad(a.lat);
+  const phi2 = toRad(b.lat);
+  const lambda1 = toRad(a.lng);
+  const lambda2 = toRad(b.lng);
+  const sinDelta = Math.sin(delta);
+  const A = Math.sin((1 - f) * delta) / sinDelta;
+  const B = Math.sin(f * delta) / sinDelta;
+
+  const x = A * Math.cos(phi1) * Math.cos(lambda1) + B * Math.cos(phi2) * Math.cos(lambda2);
+  const y = A * Math.cos(phi1) * Math.sin(lambda1) + B * Math.cos(phi2) * Math.sin(lambda2);
+  const z = A * Math.sin(phi1) + B * Math.sin(phi2);
+
+  return {
+    lat: toDeg(Math.atan2(z, Math.sqrt(x * x + y * y))),
+    lng: toDeg(Math.atan2(y, x)),
+  };
+}
+
+/**
+ * Final bearing: the heading you arrive with at `b` when flying the great
+ * circle from `a`. Equals the reversed initial bearing from `b` back to `a`.
+ */
+export function finalBearing(a: LatLng, b: LatLng): number {
+  const reverse = initialBearing(b, a);
+  if (Number.isNaN(reverse)) return NaN;
+  return (reverse + 180) % 360;
+}
+
+/**
+ * Track (true course over ground) at fraction `f` of the great circle a → b.
+ * Unlike `initialBearing`, this is defined at the destination too: there it
+ * returns the final bearing. NaN only if a and b coincide.
+ */
+export function trackAtFraction(a: LatLng, b: LatLng, f: number): number {
+  if (a.lat === b.lat && a.lng === b.lng) return NaN;
+  if (f >= 0.999999) return finalBearing(a, b);
+  const here = interpolateGreatCircle(a, b, Math.max(0, f));
+  const track = initialBearing(here, b);
+  return Number.isNaN(track) ? finalBearing(a, b) : track;
+}
+
+/**
+ * The point reached from `start` after `distanceKm` on initial bearing
+ * `bearingDeg` (direct geodesic problem on the sphere).
+ */
+export function destinationPoint(start: LatLng, bearingDeg: number, distanceKm: number): LatLng {
+  const delta = distanceKm / EARTH_RADIUS_KM;
+  const theta = toRad(bearingDeg);
+  const phi1 = toRad(start.lat);
+  const lambda1 = toRad(start.lng);
+
+  const sinPhi2 =
+    Math.sin(phi1) * Math.cos(delta) + Math.cos(phi1) * Math.sin(delta) * Math.cos(theta);
+  const phi2 = Math.asin(Math.max(-1, Math.min(1, sinPhi2)));
+  const lambda2 =
+    lambda1 +
+    Math.atan2(
+      Math.sin(theta) * Math.sin(delta) * Math.cos(phi1),
+      Math.cos(delta) - Math.sin(phi1) * sinPhi2,
+    );
+
+  return { lat: toDeg(phi2), lng: normalizeLng(toDeg(lambda2)) };
+}
+
+/** Wraps a longitude into [−180, 180). */
+export function normalizeLng(lng: number): number {
+  return ((((lng + 180) % 360) + 360) % 360) - 180;
+}
+
+/**
+ * Makes a polyline's longitudes continuous across the antimeridian.
+ *
+ * A route like Tokyo → San Francisco jumps from +179.9° to −179.9°. Drawn
+ * naively, the line would cross the whole map the wrong way. Unwrapping keeps
+ * consecutive points within 180° of each other (e.g. 179.9 → 180.1), which
+ * MapLibre renders correctly across the date line. See docs/math.md §4.
+ */
+export function unwrapLongitudes(points: LatLng[]): LatLng[] {
+  const out: LatLng[] = [];
+  let offset = 0;
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    if (i > 0) {
+      const prev = points[i - 1].lng;
+      const diff = p.lng - prev;
+      if (diff > 180) offset -= 360;
+      else if (diff < -180) offset += 360;
+    }
+    out.push({ lat: p.lat, lng: p.lng + offset });
+  }
+  return out;
 }
 
 /**

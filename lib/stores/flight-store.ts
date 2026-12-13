@@ -1,37 +1,29 @@
 import { create } from "zustand";
 import type { FlightState } from "@/lib/flight/types";
+import type { FlightPlan } from "@/lib/flight/plan";
+import { IDLE_FLIGHT_STATE } from "@/lib/flight/simulate";
 
-interface FlightStore extends FlightState {
-  // TODO: Implement — replaces the entire flight state (called by the engine on each tick)
-  setFlightState: (state: Partial<FlightState>) => void;
+export interface FlightStoreState extends FlightState {
+  /** The immutable plan of the current flight (route, profile, phases), or null when idle. */
+  plan: FlightPlan | null;
+}
 
-  // TODO: Implement — resets to initial idle state
+interface FlightStore extends FlightStoreState {
+  /**
+   * Merges a partial update into the store. Called by the simulation engine on
+   * every tick — the engine is the ONLY writer. Views are read-only consumers
+   * and should subscribe with narrow selectors (see `useFlightStore` usage).
+   */
+  setFlightState: (state: Partial<FlightStoreState>) => void;
+
+  /** Resets to the idle state (no flight loaded). Engine only. */
   reset: () => void;
 }
 
-const initialState: FlightState = {
-  origin: null,
-  destination: null,
-  currentPosition: null,
-  altitudeFt: 0,
-  groundSpeedKts: 0,
-  phase: "AT_GATE",
-  progressPct: 0,
-  etaUnix: null,
-  departedAtUnix: null,
-  simSpeed: 60,
-};
+const initialState: FlightStoreState = { ...IDLE_FLIGHT_STATE, plan: null };
 
-export const useFlightStore = create<FlightStore>((set) => ({
+export const useFlightStore = create<FlightStore>()((set) => ({
   ...initialState,
-
-  // TODO: Implement — merge partial updates into store
-  setFlightState: (_state: Partial<FlightState>) => {
-    throw new Error("Not implemented");
-  },
-
-  // TODO: Implement
-  reset: () => {
-    throw new Error("Not implemented");
-  },
+  setFlightState: (state) => set(state),
+  reset: () => set(initialState),
 }));

@@ -1,8 +1,8 @@
-# Math Reference — Engine Geometry
+# Math Reference
 
-How `lib/flight/route.ts` actually works, and why every formula looks the way it does.
+How the simulation computes what the displays show, and why every formula looks the way it does.
 
-This is not a textbook. It's a record of the design decisions: why we chose Haversine over alternatives, why `atan2` instead of `atan`, why `NaN` instead of `0` for an undefined bearing, and what a great circle actually looks like on a flat map.
+This is not a textbook. It's a record of the design decisions: why we chose Haversine over alternatives, why `atan2` instead of `atan`, why `NaN` instead of `0` for an undefined bearing, what a great circle actually looks like on a flat map, why the cockpit's airspeed needs compressible flow, and how a cabin schedule follows from a flight plan.
 
 ---
 
@@ -18,13 +18,21 @@ Every frame on the cabin display answers three questions:
 
 Three questions, three formulas — and all three operate on a sphere. None of them work if you forget that. Most "obvious" formulas (Pythagoras, linear interpolation, plain `atan`) silently forget it and produce results that look right at small scales and lie at large ones.
 
-The three formulas implemented in `lib/flight/route.ts`:
+The rest of the simulation builds on them: a flight profile in time, the standard atmosphere, the sun, and the schedules the crew and cockpit views derive from the plan.
 
-| Function | Formula | Section |
+| Topic | Code | Section |
 |---|---|---|
-| `haversineKm` | Haversine | §2 |
-| `initialBearing` | Forward azimuth via `atan2` | §3 |
-| `greatCirclePoints` | Slerp (Spherical Linear Interpolation) | §4 |
+| Distance: Haversine | `lib/flight/route.ts` — `haversineKm` | §2 |
+| Initial bearing: forward azimuth via `atan2` | `lib/flight/route.ts` — `initialBearing` | §3 |
+| Points along the route: Slerp | `lib/flight/route.ts` — `greatCirclePoints` | §4 |
+| Cruise altitude | `lib/flight/route.ts` — `cruiseAltitudeForDistance` | §5 |
+| Sanity-bench for §2–§5 | tests in `lib/flight/route.test.ts` | §6 |
+| Flight profile, wind, block time | `lib/flight/performance.ts`, `lib/flight/plan.ts` | §7 |
+| Standard atmosphere, airspeeds, temperatures | `lib/flight/atmosphere.ts` | §8 |
+| Sun position, day and night, sunrise from altitude | `lib/flight/sun.ts`, `lib/flight/sun-events.ts`, `components/map/day-night.worker.ts` | §9 |
+| Route line on the map | `lib/map/route-geometry.ts` | §10 |
+| Cabin schedule for the crew panel | `lib/flight/cabin-schedule.ts` | §11 |
+| Nav log and vertical profile for the cockpit companion | `lib/flight/nav-log.ts` | §12 |
 
 ---
 
@@ -461,12 +469,375 @@ The test tolerances (±10 km for short-haul, ±30 km for long-haul) are calibrat
 
 ---
 
-## 7. What's next
 
-One function in `route.ts` is still a TODO stub:
+## 7. Flight profile — how the aircraft moves through time
 
-### `estimateFlightTimeMinutes(distanceKm)`
+`lib/flight/performance.ts` turns a route into a timeline: boarding, taxi, takeoff, climb, cruise, descent, approach, landing and taxi-in. Everything the displays show — position, altitude, speeds, the phase, the cabin schedule — is read from this timeline.
 
-Rough estimate of flight duration from route distance. **Not just `distance / cruise_speed`** — short hops are dominated by climb/descent (high-fuel-burn, low-speed phases), while long hauls are dominated by cruise. A 200 km hop and a 12000 km haul have very different effective speeds.
+### 7.1 Legs with linearly changing speeds
 
-This is a **design decision**, not pure math: which idealised speed profile do we use? Block time vs. air time? Wind? We'll work this out in a separate session.
+A flight is a list of **legs**. Inside a leg, ground speed and vertical speed change *linearly with time*. For a leg of duration T in which the ground speed goes from v₀ to v₁ and the vertical speed from w₀ to w₁:
+
+```
+distance after τ seconds:   s(τ) = v₀·τ + (v₁ − v₀)·τ² / (2T)
+altitude after τ seconds:   h(τ) = h₀ + w₀·τ + (w₁ − w₀)·τ² / (2T)
+```
+
+The leg's duration follows from its altitude change and the mean vertical speed, `T = Δh / ((w₀ + w₁) / 2)`, and its length from the mean ground speed, `d = T · (v₀ + v₁) / 2`.
+
+**Why closed form instead of a physics loop?** A loop that integrates speed frame by frame drifts, depends on the frame rate, and has to replay the whole flight to reach 7 h 30 min. With closed-form legs, `sampleProfile(profile, t)` evaluates any instant directly: the dev controller can jump anywhere in the flight, and every screen — even one opened mid-flight in another window — computes exactly the same numbers.
+
+### 7.2 The standard profile
+
+| Leg | Phase | Altitude | Vertical speed | Speed |
+|---|---|---|---|---|
+| Boarding | `AT_GATE` | gate | — | parked, 6 min |
+| Taxi-out | `TAXI_OUT` | gate | — | 14 kt shown, 12 min, no progress along the route |
+| Takeoff roll | `TAKEOFF` | runway | — | 0 → 150 kt over 1.8 km |
+| Initial climb | `TAKEOFF` | to 1,500 ft above the runway | 2,000 → 3,000 ft/min | 150 → 175 kt |
+| Climb to FL100 | `CLIMB` | to 10,000 ft | 3,000 → 2,200 ft/min | → 250 kt IAS |
+| Climb to cruise | `CLIMB` | to the cruise level | 2,200 → 500 ft/min | → cruise speed |
+| Cruise | `CRUISE` | cruise level | 0 | cruise Mach, at most 300 kt IAS |
+| Descent to FL100 | `DESCENT` | to 10,000 ft | −1,500 → −2,500 ft/min | → 250 kt IAS |
+| Descent to approach | `DESCENT` | to 3,000 ft above the runway | −1,800 → −1,000 ft/min | → 210 kt IAS |
+| Final approach | `APPROACH` | to 50 ft above the runway | −1,000 → −750 ft/min | 210 kt IAS → 145 kt |
+| Flare | `LANDING` | touchdown | −600 → −100 ft/min | 145 → 135 kt |
+| Rollout | `LANDING` | runway | — | 135 → 20 kt over 1.6 km |
+| Taxi-in | `TAXI_IN` | gate | — | 14 kt shown, 6 min |
+
+Speeds in the table are true airspeeds; the ground speed adds the wind (§7.4). IAS targets are converted with the standard atmosphere (§8). Cruise levels at or below 10,000 ft skip the FL100 split and use a single climb (3,000 → 600 ft/min) and descent leg.
+
+The descent rates give the airline rule of thumb of about **3 NM per 1,000 ft**: from FL380 the top of descent lies about 214 km (116 NM) before the destination.
+
+### 7.3 Aircraft, cruise speed and short routes
+
+The aircraft type is chosen by distance — a plausible fleet, not any airline's actual assignment:
+
+| Distance | Type | ICAO designator | Cruise Mach |
+|---|---|---|---|
+| < 1,500 km | Airbus A220-300 | BCS3 | 0.78 |
+| < 3,500 km | Airbus A321neo | A21N | 0.78 |
+| < 7,000 km | Airbus A330-300 | A333 | 0.82 |
+| ≥ 7,000 km | Boeing 777-300ER | B77W | 0.84 |
+
+Cruise true airspeed is the lower of the cruise Mach and 300 kt IAS at the cruise level, both converted to TAS with §8 — so low cruise levels on short hops are flown at a sensible indicated speed instead of a Mach number.
+
+The cruise level comes from §5. On a short route, climb and descent may not leave room for any cruise. The profile then lowers the cruise level in 1,000 ft steps until at least `max(10 km, 4 % of the distance)` of cruise remains, but never below 5,000 ft above the higher of the two airports. If even that does not fit, every airborne leg is **compressed** by `k = distance / (climb distance + descent distance)`: durations and distances shrink by `k`, vertical speeds grow by `1/k`, so the altitudes still match. ZRH → MUC (261 km) asks for FL240 and flies FL220.
+
+### 7.4 Wind: a climatological jet stream
+
+`lib/flight/plan.ts` models the mid-latitude westerlies as a belt of wind blowing towards the east in both hemispheres:
+
+```
+W(φ) = 70 kt · exp(−((|φ| − 38°) / 18°)²)
+```
+
+The component along the track θ (true) is `W · sin θ`: full tailwind eastbound (θ = 90°), full headwind westbound (θ = 270°), none on a north–south track. It is averaged over 32 points of the great circle, giving one number per flight (positive = tailwind). Jet streams are a high-altitude phenomenon, so the profile scales the wind with `(altitude / 38,000 ft)²`, capped at full strength: climb and descent see less wind than the cruise. Ground speed is `TAS + wind`.
+
+That one number is enough for the effect every long-haul passenger knows: **westbound takes longer**. ZRH → JFK gets 43 kt of headwind and a block time of 8 h 29 min, JFK → ZRH the same 43 kt as tailwind and 7 h 11 min.
+
+### 7.5 Block time: `estimateFlightTimeMinutes(distanceKm)`
+
+The function the old version of this document listed as a TODO. It is **not** `distance / cruise speed`: it runs the same profile as the simulation, for the aircraft that would fly the distance, from a sea-level airport to a sea-level airport with no wind, and returns off-block to on-block in minutes. Short hops are dominated by taxi, climb and descent, long hauls by the cruise.
+
+Sanity-bench, taken from a run (12 December, real airport elevations, modelled wind):
+
+| Route | Distance | Type | Cruise | Wind at cruise | Air time | Block time | No-wind estimate |
+|---|---|---|---|---|---|---|---|
+| ZRH → MUC | 261 km | BCS3 | FL220 | +16 kt | 0:28 | 0:46 | 0:48 |
+| GVA → LHR | 754 km | BCS3 | FL330 | −23 kt | 1:08 | 1:26 | 1:25 |
+| ZRH → TLV | 2,809 km | A21N | FL380 | +51 kt | 3:17 | 3:36 | 3:55 |
+| ZRH → JFK | 6,310 km | A333 | FL380 | −43 kt | 8:11 | 8:29 | 7:47 |
+| JFK → ZRH | 6,310 km | A333 | FL380 | +43 kt | 6:53 | 7:11 | 7:47 |
+| ZRH → SIN | 10,306 km | B77W | FL400 | +38 kt | 10:58 | 11:16 | 12:06 |
+| NRT → SFO | 8,227 km | B77W | FL400 | +56 kt | 8:32 | 8:51 | 9:47 |
+
+Air time runs from the start of the takeoff roll to touchdown; block time adds 12 min of taxi-out and 6 min of taxi-in.
+
+> **Disclaimer — simplified model for visualization.** These are representative numbers chosen to look right on a moving map. They are not performance data of any aircraft type, and the wind is a climatological sketch, not a forecast. Do not use them for any operational purpose.
+
+---
+
+## 8. The standard atmosphere — temperatures and airspeeds
+
+`lib/flight/atmosphere.ts` implements the ICAO Standard Atmosphere (ISA, Doc 7488) up to the lower stratosphere. The cabin display's outside temperature and the cockpit companion's SAT, TAT, TAS, IAS and Mach all come from here.
+
+### 8.1 Temperature, pressure, density
+
+```
+T(h) = 15 °C − 1.9812 °C per 1,000 ft · h        up to the tropopause, 36,089 ft (11,000 m)
+T(h) = −56.5 °C                                    above it
+
+δ = p/p₀ = (T/T₀)^5.2559                           troposphere
+δ = 0.2234 · e^(−(h − 36,089 ft) / 20,806 ft)       lower stratosphere (isothermal)
+
+σ = ρ/ρ₀ = (T/T₀)^4.2559                           troposphere
+σ = 0.2971 · e^(−(h − 36,089 ft) / 20,806 ft)       lower stratosphere
+```
+
+with T₀ = 288.15 K. The exponent 5.2559 is `g / (R · L)` for the standard lapse rate L; density has one less because `ρ ∝ p / T`. In the isothermal stratosphere pressure and density fall off with the same scale height, `R · T / g` = 20,806 ft.
+
+### 8.2 Speed of sound and Mach
+
+```
+a = 38.967854 · √T   kt   (T in kelvin)   → 661.5 kt at sea level, 573.6 kt in the stratosphere
+TAS = M · a
+```
+
+### 8.3 Indicated airspeed: why not `TAS · √σ`?
+
+The textbook shortcut `IAS ≈ TAS · √σ` is the **equivalent airspeed** (EAS). It ignores that air is compressed in the pitot tube, which matters at airliner speeds: at Mach 0.82 and FL380 it gives 245 kt, while an airliner's airspeed indicator shows about **261 kt**. Pilots know the second number, so the cockpit companion computes the calibrated airspeed with the compressible (subsonic, isentropic) pitot relations:
+
+```
+impact pressure:      q_c = p · ((1 + 0.2 M²)^3.5 − 1)
+calibrated airspeed:  CAS = a₀ · √(5 · ((q_c / p₀ + 1)^(2/7) − 1))
+```
+
+where a₀ = 661.47 kt is the sea-level speed of sound. Going from IAS to TAS runs the same two steps backwards (`machFromCas`). The simulation has no instrument or position error, so IAS = CAS. Below 10,000 ft and 250 kt the two methods differ by less than 1 %; 250 kt IAS at FL100 is about 289 kt TAS, the classic rule of thumb.
+
+### 8.4 Total air temperature
+
+A probe in the airflow is heated by compression. With a recovery factor of 1:
+
+```
+TAT = SAT · (1 + 0.2 M²)     (in kelvin)
+```
+
+At Mach 0.82 that is 29 °C warmer than the static air temperature.
+
+### 8.5 Sanity-bench
+
+Mach 0.82 at various levels:
+
+| Altitude | SAT | a | δ | σ | TAS | IAS (CAS) | EAS, for comparison | TAT |
+|---|---|---|---|---|---|---|---|---|
+| 10,000 ft | −4.8 °C | 638.3 kt | 0.6877 | 0.7385 | 523 kt | 460 kt | 450 kt | +31.3 °C |
+| 30,000 ft | −44.4 °C | 589.3 kt | 0.2970 | 0.3741 | 483 kt | 312 kt | 296 kt | −13.7 °C |
+| 36,089 ft | −56.5 °C | 573.6 kt | 0.2234 | 0.2971 | 470 kt | 273 kt | 256 kt | −27.4 °C |
+| 38,000 ft | −56.5 °C | 573.6 kt | 0.2038 | 0.2710 | 470 kt | 261 kt | 245 kt | −27.4 °C |
+| 41,000 ft | −56.5 °C | 573.6 kt | 0.1764 | 0.2346 | 470 kt | 243 kt | 228 kt | −27.4 °C |
+
+Cross-checks in the tests: δ matches the ISA table (696.8 hPa at 10,000 ft, 226.3 hPa at the tropopause), M0.80 at FL350 gives 272 kt CAS.
+
+> Real air deviates from ISA by ±20 °C and more. The displays show the ISA value for the current altitude — a model, not a weather report.
+
+---
+
+## 9. The sun — day, night, sunrise and sunset
+
+### 9.1 The subsolar point
+
+`lib/flight/sun.ts` finds the point on Earth where the sun stands at the zenith, using the low-precision solar coordinates of the Astronomical Almanac. With `n` = days since J2000.0 (2000-01-01 12:00 UTC):
+
+```
+L = 280.46° + 0.9856474° · n                       mean longitude
+g = 357.528° + 0.9856003° · n                      mean anomaly
+λ = L + 1.915° · sin g + 0.020° · sin 2g           ecliptic longitude
+ε = 23.439° − 0.0000004° · n                       obliquity of the ecliptic
+
+δ = asin(sin ε · sin λ)                            declination  = subsolar latitude
+α = atan2(cos ε · sin λ, cos λ)                    right ascension
+GMST = 280.46061837° + 360.98564736629° · n        Greenwich mean sidereal time
+subsolar longitude = α − GMST                      (wrapped to ±180°)
+```
+
+Accuracy is about 0.01° in declination between 1950 and 2050 — roughly a kilometre, far below one pixel.
+
+### 9.2 Solar elevation anywhere
+
+The sun's elevation `e` at a point (φ, λ) is 90° minus its angular distance from the subsolar point (φₛ, λₛ) — the spherical law of cosines once more (compare §2):
+
+```
+sin e = sin φ · sin φₛ + cos φ · cos φₛ · cos(λ − λₛ)
+```
+
+### 9.3 Day and night on the globe
+
+`components/map/day-night.worker.ts` renders the globe's map tiles in a web worker. Per pixel, it blends NASA's day and night images by `sin e`:
+
+| Element | Rule |
+|---|---|
+| Daylight | smoothstep from `sin e` = −0.105 (−6°) to 0.12 (+7°); the night side keeps 5 % of the day image |
+| City lights | `1 − smoothstep(−0.2, −0.015)`: they appear at about −1° and are at full strength below about −11.5° |
+| Golden band | a Gaussian around `sin e` = 0.025 (+1.4°), width 0.07, warming the colours along the terminator |
+| Relief | hill shading from a height map, lit from the north-west at 45°, on the day side |
+
+### 9.4 Sunrise and sunset seen from the aircraft
+
+At cruising altitude the visible horizon lies below the astronomical one. The geometric dip of the horizon for an observer at height `h` above a sphere of radius R:
+
+```
+dip = acos(R / (R + h))
+```
+
+| Altitude | 0 ft | 10,000 ft | 20,000 ft | 38,000 ft | 41,000 ft |
+|---|---|---|---|---|---|
+| Horizon dip | 0° | 1.77° | 2.51° | 3.45° | 3.59° |
+
+The sun's upper rim touches the visible horizon when its elevation is `−(dip + 0.833°)`; the 0.833° are atmospheric refraction (~0.57°) plus the sun's semi-diameter (~0.27°). At FL380 that is −4.3°: at mid-latitudes the sun rises for the passengers roughly 15 to 25 minutes earlier than for the people on the ground below, and sets as much later.
+
+Because the aircraft moves, sunrise and sunset are found along the planned trajectory (`sunEventsForFlight` in `lib/flight/sun-events.ts`): the margin "sun above the visible horizon" is sampled every 5 minutes of the timeline, and every sign change is refined by bisection to 5 seconds. An eastbound night flight thus "runs into" the sunrise. Examples from a run on 12 December:
+
+- ZRH → JFK, off-block 13:40Z: one event — sunset seen from the aircraft at 21:31Z, half an hour before touchdown.
+- ZRH → SIN, off-block 21:45Z: sunrise at 02:39Z, 4 h 42 min after takeoff, near the border of Iran and Turkmenistan.
+
+### 9.5 Night time for the logbook
+
+ICAO defines night as the time between the end of evening civil twilight and the beginning of morning civil twilight — while the centre of the sun is more than 6° below the horizon. `nightFlightSec` integrates that condition at the aircraft's position in 1-minute steps from takeoff to touchdown (using the geometric elevation, without the horizon dip). ZRH → JFK at 13:40Z logs 6 minutes of night, ZRH → SIN at 21:45Z 4 h 37 min.
+
+---
+
+## 10. Drawing the route — unwrapped longitudes and `line-progress`
+
+### 10.1 Across the date line
+
+`greatCirclePoints` (§4) returns longitudes in −180°…180°. On a Tokyo → San Francisco route, two consecutive points can be 179.5° and −179.5°; a map draws that segment the long way round the globe. `unwrapLongitudes` adds or subtracts whole turns so that consecutive longitudes never differ by more than 180° (… 179.5°, 180.5°, …). MapLibre draws coordinates beyond ±180° correctly. Markers and the camera use `nearestLongitude` to stay on the same copy of the world as the unwrapped line.
+
+### 10.2 `line-progress` is not distance
+
+The route is coloured with a MapLibre `line-gradient`: flown part, then remaining part. The gradient is driven by `line-progress`, the fraction of the line's length — but measured in **projected Web Mercator units**, not in kilometres. Mercator stretches lengths by `1 / cos φ`, so a kilometre at 52°N counts 1.6 times as much as a kilometre at the equator.
+
+`lib/map/route-geometry.ts` therefore stores, for every vertex of the route, both the cumulative great-circle distance and the cumulative Mercator length:
+
+```
+x = λ / 360°
+y = (1 − ln(tan(π/4 + φ/2)) / π) / 2
+segment length = √(Δx² + Δy²)
+```
+
+`lineProgressAtKm` finds the segment containing a distance by binary search and interpolates linearly inside it.
+
+| Share of the distance flown | 25 % | 50 % | 75 % |
+|---|---|---|---|
+| ZRH → JFK `line-progress` | 0.252 | 0.518 | 0.772 |
+| ZRH → SIN `line-progress` | 0.298 | 0.564 | 0.792 |
+
+Halfway to Singapore, a gradient stop at 0.5 would end the flown line several hundred kilometres behind the aircraft.
+
+### 10.3 The gradient expression
+
+```
+["interpolate", ["linear"], ["line-progress"],
+  0, start colour,  p, end colour,  p + 0.0005, transparent,  1, transparent]
+```
+
+MapLibre requires strictly increasing stops, hence the tiny step after `p`. The remaining route is a separate line layer underneath.
+
+---
+
+## 11. Cabin schedule — seat belts, service, rest and lighting
+
+`lib/flight/cabin-schedule.ts` derives the crew panel's plan from the flight plan alone, so every crew panel shows the same schedule and seeking the simulation never changes it. The rules are plausible airline practice for a demonstration, not any operator's procedures.
+
+### 11.1 The seat-belt sign
+
+On during taxi, takeoff, approach and landing, and in the climb and descent below 10,000 ft above the higher of the two airports; off in between. The switching times are found by scanning the timeline in 20-second steps and refining every change by bisection to one second. The sign goes **off** at the first switch after takeoff and comes back **on** at the next one, in the descent.
+
+### 11.2 The service window
+
+```
+from:  seat belts off + 5 min
+to:    min(top of descent − 5 min,  seat belts on − 10 min)
+```
+
+### 11.3 What fits into the window
+
+| Window W | Service |
+|---|---|
+| < 12 min | none |
+| 12–70 min | one service (snack), up to 45 min |
+| 70 min – 4 h | main meal for `min(75 min, 0.55 · W)`; duty-free for 15 min, 5 min after the meal, if W ≥ 2 h; a drinks round in the last 25 min if W ≥ 2.5 h |
+| ≥ 4 h | main meal (105 min); duty-free from 5 to 30 min after the meal; a rest period from 10 min after the duty-free until 20 min before the pre-landing service, if it lasts at least an hour — split into two crew-rest shifts if it lasts two; a pre-landing meal in the last 60 min of the window |
+
+The main meal suits the local time at the origin when the service starts: 04:00–10:30 breakfast, 10:30–15:30 lunch, from 17:30 dinner, otherwise a light meal. The pre-landing meal is breakfast if it starts between 04:00 and 10:30 at the destination, otherwise a light meal.
+
+### 11.4 Checks and announcements
+
+| Milestone | Time |
+|---|---|
+| Doors armed, cross-check | off-block − 1 min |
+| Safety demonstration | off-block + 1 min |
+| Cabin secure for takeoff | takeoff − 5 min |
+| Seat belts off / on | as in §11.1 |
+| Descent announcement | top of descent + 1 min |
+| Cabin secure for landing | touchdown − 12 min, but not before top of descent + 2 min and not after touchdown − 3 min |
+| Arrival announcement | touchdown + 1 min |
+| Doors disarmed | on-block |
+
+### 11.5 Cabin lighting
+
+Boarding until off-block, *takeoff* until the seat belts go off, then *dining* during meals and the drinks round, *night* during the rest period, *wake-up* in the 20 minutes before the pre-landing meal and *cruise* otherwise; *landing* from the moment the seat belts come back on, *arrival* after touchdown.
+
+### 11.6 Example: ZRH → JFK, off-block 13:40Z on 12 December
+
+Times after the start of boarding (13:34Z):
+
+| Time | Event |
+|---|---|
+| 0:05 | doors armed |
+| 0:07 | safety demonstration |
+| 0:13 | cabin secure for takeoff |
+| 0:18 | takeoff |
+| 0:23 | seat belts off |
+| 0:28 – 2:13 | lunch |
+| 2:18 – 2:43 | duty-free |
+| 2:53 – 6:41 | rest, cabin dimmed; crew rest in two shifts (2:53 – 4:47, 4:47 – 6:41) |
+| 7:01 – 8:01 | light meal before landing |
+| 8:06 | top of descent, descent announcement a minute later |
+| 8:17 | cabin secure for landing |
+| 8:19 | seat belts on |
+| 8:29 | touchdown |
+| 8:35 | on-block, doors disarmed |
+
+---
+
+## 12. Navigation log — checkpoints on a great circle
+
+### 12.1 Why every 10th meridian
+
+Real flight plans follow airways and named waypoints. The simulation flies a pure great circle, so it has none. Its nav log (`lib/flight/nav-log.ts`) uses what long-haul flights over the oceans use in place of waypoints: **positions where the route crosses whole multiples of 10° of longitude** — or of latitude, on routes that run mainly north–south — plus the top of climb and the top of descent.
+
+### 12.2 Meridians or parallels
+
+```
+east–west route  ⇔  |Δλ| · cos(φ_mid) ≥ |Δφ|
+```
+
+`Δλ` is the unwrapped longitude difference (§10.1), and the cosine converts it to degrees of arc at the route's mid-latitude, so the two extents are comparable. ZRH → JFK crosses meridians (0°, 10°W, …, 70°W); ZRH → JNB crosses parallels (40°N … 20°S); NRT → SFO crosses the antimeridian, and its log reads 150°E … 180° … 130°W.
+
+### 12.3 Finding the crossings
+
+The route is sampled at 720 points with unwrapped longitudes. Between two consecutive samples, every multiple of 10° in between is a crossing; its route fraction `f` is refined by 40 bisection steps on `interpolateGreatCircle`. A line that falls exactly on a sample is counted once. Checkpoints closer than 150 km to either airport are left out: they would only clutter departure and arrival.
+
+### 12.4 When the aircraft gets there
+
+Distance along the route only grows once the takeoff roll starts, so the time at a fix is a bisection over the airborne part of the timeline (`timeAtDistance`, to 0.5 s). The fix's altitude is then read from the profile (§7).
+
+### 12.5 Names
+
+Positions are named in degrees and minutes, the way latitude/longitude points are written in ICAO flight plans (there without the space): 52°27′N 20°00′W becomes `5227N 02000W`.
+
+### 12.6 Example: ZRH → JFK
+
+| Fix | Distance | Time after boarding start | Altitude |
+|---|---|---|---|
+| LSZH | 0 km | 0:18 | 1,417 ft |
+| T/C | 252 km | 0:43 | FL380 |
+| 4950N 00000E | 681 km | 1:15 | FL380 |
+| 5136N 01000W | 1,411 km | 2:11 | FL380 |
+| 5227N 02000W | 2,101 km | 3:03 | FL380 |
+| 5226N 03000W | 2,778 km | 3:54 | FL380 |
+| 5134N 04000W | 3,469 km | 4:47 | FL380 |
+| 4946N 05000W | 4,201 km | 5:42 | FL380 |
+| 4653N 06000W | 5,006 km | 6:43 | FL380 |
+| 4239N 07000W | 5,924 km | 7:53 | FL380 |
+| T/D | 6,096 km | 8:06 | FL380 |
+| KJFK | 6,310 km | 8:29 | 13 ft |
+
+The latitudes show the great circle's northward bulge from §4: the route peaks at about 52.5°N between 20°W and 30°W, although both airports lie further south.
+
+### 12.7 Vertical profile
+
+`verticalProfile` samples every leg of the profile at eight points from the takeoff roll to touchdown, giving altitude over distance for the cockpit companion's vertical situation display. Because every leg boundary is a sample, the corners at the top of climb and the top of descent stay sharp.
+
+> **Disclaimer — demonstration only.** The nav log, the profile and every number in §7–§12 are simulated for a moving-map prototype. They are not flight-planning or navigation data and must not be used for any operational purpose.

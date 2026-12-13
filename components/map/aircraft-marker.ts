@@ -1,13 +1,24 @@
 // DOM element for the aircraft symbol: a top-down airliner silhouette with a
-// pulsing ring. Styles live in app/globals.css (.aircraft-marker).
+// pulsing ring, or in the cockpit a plain yellow own-ship symbol. Styles live
+// in app/globals.css (.aircraft-marker).
+
+import type { MapVariant } from "./map-style";
 
 const AIRLINER_PATH =
   "M32 3c2.2 0 3.2 2.5 3.2 6v15l24.8 12.5V40l-24.8-5.5-.2 15.5 8 6v3l-10.1-2.5L32 60l-.9-3.5L21 59v-3l8-6-.2-15.5L4 40v-3.5L28.8 24V9c0-3.5 1-6 3.2-6z";
 
-export function createAircraftElement(): HTMLDivElement {
+export function createAircraftElement(variant: MapVariant = "cabin"): HTMLDivElement {
   const el = document.createElement("div");
-  el.className = "aircraft-marker";
   el.setAttribute("aria-hidden", "true");
+  if (variant === "cockpit") {
+    el.className = "aircraft-marker aircraft-marker--cockpit";
+    el.innerHTML = `
+    <svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+      <path d="${AIRLINER_PATH}" fill="#ffd23f" stroke="#000000" stroke-width="1.4" stroke-linejoin="round"/>
+    </svg>`;
+    return el;
+  }
+  el.className = "aircraft-marker";
   el.innerHTML = `
     <div class="aircraft-pulse"></div>
     <svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">

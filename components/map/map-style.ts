@@ -19,6 +19,7 @@ export const MAP_FONTS = {
 };
 
 export const ACCENT = "#e5202e";
+const AVIONICS_CYAN = "#3fd6ff";
 
 /** Transparent square used to keep labels clear of the aircraft and airports. */
 export const OBSTACLE_IMAGE = "obstacle";
@@ -26,19 +27,65 @@ export const OBSTACLE_IMAGE_PX = 32;
 
 const EMPTY_FC = { type: "FeatureCollection" as const, features: [] };
 
+/** Places appear from their zoom level on ("z" in the data). */
+const PLACE_FILTER: ExpressionSpecification = ["<=", ["get", "z"], ["+", ["zoom"], 0.8]];
+
+/** Place layers that repeat the airport labels' city names. */
+export const PLACE_LAYERS = ["place-dot", "place-label"] as const;
+
+/**
+ * The place filter, minus the cities of the displayed airports: their
+ * airport label already names them ("London LHR" next to "London").
+ * Matches any of a place's names, so "Zürich" is hidden for "Zurich".
+ */
+export function placeFilter(hiddenNames: readonly string[] = []): ExpressionSpecification {
+  if (hiddenNames.length === 0) return PLACE_FILTER;
+  const names: ExpressionSpecification = ["literal", [...hiddenNames]];
+  const named = (key: string): ExpressionSpecification => ["in", ["coalesce", ["get", key], ""], names];
+  return ["all", PLACE_FILTER, ["!", ["any", named("n"), named("de"), named("fr"), named("it")]]];
+}
+
 /** Label text in the current display language, falling back to English. */
 const NAME: ExpressionSpecification = ["coalesce", ["get", ["global-state", "lang"]], ["get", "n"]];
+
+export type MapVariant = "cabin" | "crew" | "cockpit";
 
 export interface MapStyleOptions {
   lang: Lang;
   sunLng: number;
   sunLat: number;
-  /** Cockpit view: no decorative labels, stronger linework. */
-  variant: "cabin" | "crew" | "cockpit";
+  /** Cockpit: no decorative labels, muted imagery, a magenta route and ICAO codes. */
+  variant: MapVariant;
 }
 
+/** Avionics convention: the active route is magenta. */
+export const ROUTE_MAGENTA = "#ff5fd2";
+
+interface RouteTheme {
+  remaining: { color: string; opacity: number; dash: number[] | null };
+  core: { start: string; end: string; clear: string };
+  glow: { start: string; end: string; clear: string };
+}
+
+const ROUTE_THEMES: Record<"cabin" | "cockpit", RouteTheme> = {
+  cabin: {
+    remaining: { color: "#ffffff", opacity: 0.75, dash: [1.5, 2] },
+    core: { start: "#ff6b6b", end: ACCENT, clear: "rgba(229, 32, 46, 0)" },
+    glow: { start: "rgba(229, 32, 46, 0.35)", end: "rgba(229, 32, 46, 0.55)", clear: "rgba(229, 32, 46, 0)" },
+  },
+  cockpit: {
+    remaining: { color: ROUTE_MAGENTA, opacity: 0.95, dash: null },
+    core: { start: "#7d8796", end: "#e8edf5", clear: "rgba(232, 237, 245, 0)" },
+    glow: { start: "rgba(255, 255, 255, 0.05)", end: "rgba(255, 255, 255, 0.14)", clear: "rgba(255, 255, 255, 0)" },
+  },
+};
+
+const routeTheme = (variant: MapVariant): RouteTheme => ROUTE_THEMES[variant === "cockpit" ? "cockpit" : "cabin"];
+
 export function buildMapStyle({ lang, sunLng, sunLat, variant }: MapStyleOptions): StyleSpecification {
-  const labels = variant !== "cockpit";
+  const cockpit = variant === "cockpit";
+  const labels = !cockpit;
+  const theme = routeTheme(variant);
   const layers: LayerSpecification[] = [
     {
       id: "background",
@@ -49,7 +96,12 @@ export function buildMapStyle({ lang, sunLng, sunLat, variant }: MapStyleOptions
       id: "daynight",
       type: "raster",
       source: "daynight",
-      paint: { "raster-fade-duration": 0, "raster-resampling": "linear" },
+      paint: {
+        "raster-fade-duration": 0,
+        "raster-resampling": "linear",
+        // Muted imagery in the cockpit, so the route and symbols stand out.
+        ...(cockpit ? { "raster-brightness-max": 0.62, "raster-saturation": -0.35 } : {}),
+      },
     },
     {
       id: "lakes-fill",
@@ -67,7 +119,9 @@ export function buildMapStyle({ lang, sunLng, sunLat, variant }: MapStyleOptions
       source: "graticule",
       paint: {
         "line-color": "#9cc4ff",
-        "line-opacity": ["interpolate", ["linear"], ["zoom"], 1, 0.1, 4, 0.06, 6, 0],
+        "line-opacity": cockpit
+          ? ["interpolate", ["linear"], ["zoom"], 1, 0.2, 6, 0.14]
+          : ["interpolate", ["linear"], ["zoom"], 1, 0.1, 4, 0.06, 6, 0],
         "line-width": 0.6,
       },
     },
@@ -110,10 +164,10 @@ export function buildMapStyle({ lang, sunLng, sunLat, variant }: MapStyleOptions
       source: "route",
       layout: { "line-cap": "round", "line-join": "round" },
       paint: {
-        "line-color": "#ffffff",
-        "line-opacity": 0.75,
-        "line-width": ["interpolate", ["linear"], ["zoom"], 1, 1.4, 6, 2.4],
-        "line-dasharray": [1.5, 2],
+        "line-color": theme.remaining.color,
+        "line-opacity": theme.remaining.opacity,
+        "line-width": ["interpolate", ["linear"], ["zoom"], 1, cockpit ? 1.8 : 1.4, 6, cockpit ? 3 : 2.4],
+        ...(theme.remaining.dash ? { "line-dasharray": theme.remaining.dash } : {}),
       },
     },
     {
@@ -124,7 +178,7 @@ export function buildMapStyle({ lang, sunLng, sunLat, variant }: MapStyleOptions
       paint: {
         "line-width": ["interpolate", ["linear"], ["zoom"], 1, 8, 6, 14],
         "line-blur": 6,
-        "line-gradient": flownGradient(0, "glow"),
+        "line-gradient": flownGradient(0, "glow", variant),
       },
     },
     {
@@ -134,7 +188,7 @@ export function buildMapStyle({ lang, sunLng, sunLat, variant }: MapStyleOptions
       layout: { "line-cap": "round", "line-join": "round" },
       paint: {
         "line-width": ["interpolate", ["linear"], ["zoom"], 1, 2.6, 6, 4],
-        "line-gradient": flownGradient(0, "core"),
+        "line-gradient": flownGradient(0, "core", variant),
       },
     },
   ];
@@ -228,7 +282,7 @@ export function buildMapStyle({ lang, sunLng, sunLat, variant }: MapStyleOptions
         id: "place-dot",
         type: "circle",
         source: "places",
-        filter: ["<=", ["get", "z"], ["+", ["zoom"], 0.8]],
+        filter: PLACE_FILTER,
         paint: {
           "circle-radius": ["interpolate", ["linear"], ["zoom"], 2, ["case", ["==", ["get", "cap"], 1], 2.4, 1.6], 7, ["case", ["==", ["get", "cap"], 1], 4, 3]],
           "circle-color": "#ffffff",
@@ -241,7 +295,7 @@ export function buildMapStyle({ lang, sunLng, sunLat, variant }: MapStyleOptions
         id: "place-label",
         type: "symbol",
         source: "places",
-        filter: ["<=", ["get", "z"], ["+", ["zoom"], 0.8]],
+        filter: PLACE_FILTER,
         layout: {
           "text-field": NAME,
           "text-font": ["case", ["==", ["get", "cap"], 1], ["literal", MAP_FONTS.bold], ["literal", MAP_FONTS.medium]],
@@ -262,6 +316,48 @@ export function buildMapStyle({ lang, sunLng, sunLat, variant }: MapStyleOptions
     );
   }
 
+  if (cockpit) {
+    // Navigation-log fixes along the route: checkpoints, top of climb and top of descent.
+    const fixColor: ExpressionSpecification = [
+      "match",
+      ["get", "kind"],
+      ["toc", "tod"],
+      ROUTE_MAGENTA,
+      "#ffffff",
+    ];
+    layers.push(
+      {
+        id: "fix-dot",
+        type: "circle",
+        source: "fixes",
+        paint: {
+          "circle-radius": 3.6,
+          "circle-color": "#000000",
+          "circle-stroke-color": fixColor,
+          "circle-stroke-width": 1.6,
+        },
+      },
+      {
+        id: "fix-label",
+        type: "symbol",
+        source: "fixes",
+        layout: {
+          "text-field": ["get", "name"],
+          "text-font": MAP_FONTS.bold,
+          "text-size": 11,
+          "text-anchor": "left",
+          "text-offset": [0.8, 0],
+          "text-allow-overlap": false,
+        },
+        paint: {
+          "text-color": fixColor,
+          "text-halo-color": "rgba(0, 0, 0, 0.9)",
+          "text-halo-width": 1.4,
+        },
+      },
+    );
+  }
+
   layers.push(
     {
       id: "airport-halo",
@@ -269,8 +365,8 @@ export function buildMapStyle({ lang, sunLng, sunLat, variant }: MapStyleOptions
       source: "airports",
       paint: {
         "circle-radius": ["interpolate", ["linear"], ["zoom"], 1, 7, 6, 12],
-        "circle-color": ACCENT,
-        "circle-opacity": 0.25,
+        "circle-color": cockpit ? AVIONICS_CYAN : ACCENT,
+        "circle-opacity": cockpit ? 0.18 : 0.25,
         "circle-blur": 0.4,
       },
     },
@@ -280,8 +376,8 @@ export function buildMapStyle({ lang, sunLng, sunLat, variant }: MapStyleOptions
       source: "airports",
       paint: {
         "circle-radius": ["interpolate", ["linear"], ["zoom"], 1, 3.5, 6, 5.5],
-        "circle-color": "#ffffff",
-        "circle-stroke-color": ACCENT,
+        "circle-color": cockpit ? "#000000" : "#ffffff",
+        "circle-stroke-color": cockpit ? AVIONICS_CYAN : ACCENT,
         "circle-stroke-width": 2,
       },
     },
@@ -290,15 +386,18 @@ export function buildMapStyle({ lang, sunLng, sunLat, variant }: MapStyleOptions
       type: "symbol",
       source: "airports",
       layout: {
-        "text-field": [
-          "format",
-          NAME,
-          { "font-scale": 1 },
-          "\n",
-          {},
-          ["get", "code"],
-          { "font-scale": 0.75, "text-font": ["literal", MAP_FONTS.medium] },
-        ],
+        // The cockpit names airports by their ICAO code, the cabin by city and IATA code.
+        "text-field": cockpit
+          ? ["get", "icao"]
+          : [
+              "format",
+              NAME,
+              { "font-scale": 1 },
+              "\n",
+              {},
+              ["get", "code"],
+              { "font-scale": 0.75, "text-font": ["literal", MAP_FONTS.medium] },
+            ],
         "text-font": MAP_FONTS.bold,
         "text-size": ["interpolate", ["linear"], ["zoom"], 1, 12, 6, 16],
         "text-variable-anchor": ["top", "bottom", "left", "right"],
@@ -307,7 +406,7 @@ export function buildMapStyle({ lang, sunLng, sunLat, variant }: MapStyleOptions
         "text-ignore-placement": false,
       },
       paint: {
-        "text-color": "#ffffff",
+        "text-color": cockpit ? AVIONICS_CYAN : "#ffffff",
         "text-halo-color": "rgba(0, 0, 0, 0.8)",
         "text-halo-width": 1.5,
       },
@@ -351,9 +450,11 @@ export function buildMapStyle({ lang, sunLng, sunLat, variant }: MapStyleOptions
       boundaries: { type: "geojson", data: "/geo/boundaries.json" },
       places: { type: "geojson", data: "/geo/places.json" },
       labels: { type: "geojson", data: "/geo/labels.json" },
-      graticule: { type: "geojson", data: graticule(15) },
+      // The cockpit grid matches the 10° checkpoints of the navigation log.
+      graticule: { type: "geojson", data: graticule(cockpit ? 10 : 15) },
       route: { type: "geojson", data: EMPTY_FC, lineMetrics: true },
       airports: { type: "geojson", data: EMPTY_FC },
+      fixes: { type: "geojson", data: EMPTY_FC },
       obstacles: { type: "geojson", data: EMPTY_FC },
     },
     layers,
@@ -364,11 +465,9 @@ export function buildMapStyle({ lang, sunLng, sunLat, variant }: MapStyleOptions
  * Gradient for the flown part of the route: solid up to `progress` (as a
  * fraction of the line's projected length), transparent after it.
  */
-export function flownGradient(progress: number, kind: "core" | "glow"): ExpressionSpecification {
+export function flownGradient(progress: number, kind: "core" | "glow", variant: MapVariant = "cabin"): ExpressionSpecification {
   const p = Math.min(Math.max(progress, 0), 1);
-  const start = kind === "core" ? "#ff6b6b" : "rgba(229, 32, 46, 0.35)";
-  const end = kind === "core" ? ACCENT : "rgba(229, 32, 46, 0.55)";
-  const clear = "rgba(229, 32, 46, 0)";
+  const { start, end, clear } = routeTheme(variant)[kind];
   if (p <= 0.0005) return ["interpolate", ["linear"], ["line-progress"], 0, clear, 1, clear];
   if (p >= 0.9995) return ["interpolate", ["linear"], ["line-progress"], 0, start, 1, end];
   return ["interpolate", ["linear"], ["line-progress"], 0, start, p, end, Math.min(1, p + 0.0005), clear, 1, clear];

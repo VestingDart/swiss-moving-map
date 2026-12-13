@@ -13,6 +13,8 @@ import type { Airport, Lang, LatLng } from "@/lib/flight/types";
 import { useFlightStore, type FlightStoreState } from "@/lib/stores/flight-store";
 import { subsolarPoint } from "@/lib/flight/sun";
 import { haversineKm } from "@/lib/flight/route";
+import { navLog } from "@/lib/flight/nav-log";
+import type { FlightPlan } from "@/lib/flight/plan";
 import {
   TOUR,
   blendPose,
@@ -28,10 +30,18 @@ import {
 import { buildRouteGeometry, lineProgressAtKm, type RouteGeometry } from "@/lib/map/route-geometry";
 import { createAircraftElement } from "./aircraft-marker";
 import { DAY_NIGHT_PROTOCOL, dayNightProtocol, dayNightTileUrl } from "./day-night-protocol";
-import { OBSTACLE_IMAGE, OBSTACLE_IMAGE_PX, buildMapStyle, flownGradient } from "./map-style";
+import {
+  OBSTACLE_IMAGE,
+  OBSTACLE_IMAGE_PX,
+  PLACE_LAYERS,
+  buildMapStyle,
+  flownGradient,
+  placeFilter,
+  type MapVariant,
+} from "./map-style";
 
 export type MapLibreModule = typeof import("maplibre-gl");
-export type GlobeVariant = "cabin" | "crew" | "cockpit";
+export type GlobeVariant = MapVariant;
 
 /**
  * Parts of the screen covered by the interface, as fractions of its width
@@ -156,7 +166,7 @@ export class GlobeController {
     this.sun = { lng: sun.lng, lat: sun.lat, at: performance.now() };
 
     this.marker = new lib.Marker({
-      element: createAircraftElement(),
+      element: createAircraftElement(options.variant),
       rotationAlignment: "map",
       pitchAlignment: "viewport",
     }).setLngLat([0, 0]);
@@ -231,7 +241,7 @@ export class GlobeController {
     const state = useFlightStore.getState();
     this.displayed = this.displayedRoute(state);
     if (this.loaded) {
-      this.syncRoute(this.displayed);
+      this.syncRoute(this.displayed, state);
       this.updateRouteProgress(state);
       this.updateSun(state, now);
       this.updateObstacles(state, now);
@@ -264,7 +274,7 @@ export class GlobeController {
     return null;
   }
 
-  private syncRoute(displayed: DisplayedRoute | null): void {
+  private syncRoute(displayed: DisplayedRoute | null, state: FlightStoreState): void {
     const key = displayed?.key ?? null;
     if (key === this.routeKey) return;
     this.routeKey = key;
@@ -276,6 +286,8 @@ export class GlobeController {
       this.route = null;
       routeSource?.setData({ type: "FeatureCollection", features: [] });
       this.map.getSource<GeoJSONSource>("airports")?.setData({ type: "FeatureCollection", features: [] });
+      this.hidePlaces([]);
+      this.setFixes(null);
       return;
     }
     this.route = buildRouteGeometry(displayed.origin.position, displayed.destination.position, 256);
@@ -285,16 +297,43 @@ export class GlobeController {
       geometry: { type: "LineString", coordinates: this.route.coordinates },
     });
     this.setAirports(displayed, null);
+    this.hidePlaces(
+      [displayed.origin, displayed.destination].flatMap((a) => [a.city, ...Object.values(a.cityNames ?? {})]),
+    );
+    this.setFixes(displayed.live ? state.plan : null);
     // A new flight restarts the tour from its first view.
     this.tour = { stage: null, index: 0, stepStart: 0 };
+  }
+
+  /** Cockpit only: the navigation-log fixes along the live route. */
+  private setFixes(plan: FlightPlan | null): void {
+    if (this.options.variant !== "cockpit") return;
+    const fixes = plan ? navLog(plan).filter((f) => f.kind !== "departure" && f.kind !== "arrival") : [];
+    this.map.getSource<GeoJSONSource>("fixes")?.setData({
+      type: "FeatureCollection",
+      features: fixes.map((f) => ({
+        type: "Feature" as const,
+        properties: { name: f.name, kind: f.kind },
+        geometry: { type: "Point" as const, coordinates: [f.position.lng, f.position.lat] },
+      })),
+    });
+  }
+
+  /** Hides place labels that repeat the airports' city names. */
+  private hidePlaces(names: string[]): void {
+    const filter = placeFilter([...new Set(names)]);
+    for (const id of PLACE_LAYERS) {
+      if (this.map.getLayer(id)) this.map.setFilter(id, filter);
+    }
   }
 
   private updateRouteProgress(state: FlightStoreState): void {
     const progress = this.route && this.displayed?.live ? lineProgressAtKm(this.route, state.distanceFlownKm) : 0;
     if (Math.abs(progress - this.lastProgress) < 0.0001) return;
     this.lastProgress = progress;
-    this.map.setPaintProperty("route-flown", "line-gradient", flownGradient(progress, "core"));
-    this.map.setPaintProperty("route-flown-glow", "line-gradient", flownGradient(progress, "glow"));
+    const { variant } = this.options;
+    this.map.setPaintProperty("route-flown", "line-gradient", flownGradient(progress, "core", variant));
+    this.map.setPaintProperty("route-flown-glow", "line-gradient", flownGradient(progress, "glow", variant));
   }
 
   private updateSun(state: FlightStoreState, now: number): void {
@@ -316,6 +355,7 @@ export class GlobeController {
         type: "Feature" as const,
         properties: {
           code: a.iata,
+          icao: a.icao,
           role: i === 0 ? "origin" : "destination",
           // While the aircraft stands on this airport, its label moves out from under the aircraft.
           near: a.iata === near ? 1 : 0,

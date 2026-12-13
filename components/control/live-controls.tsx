@@ -12,29 +12,18 @@ import {
   Sunset,
   type LucideIcon,
 } from "lucide-react";
-import type { FlightPhase } from "@/lib/flight/types";
 import { useFlightStore, type FlightStoreState } from "@/lib/stores/flight-store";
 import { getFlightEngine } from "@/lib/flight/engine";
 import { sunEventsForFlight } from "@/lib/flight/sun-events";
 import { phaseLabel } from "@/lib/i18n";
 import { flightLevel } from "@/lib/units";
 import { formatClock, formatDurationClock, formatUtcClock } from "@/lib/time";
+import { PHASE_COLOR } from "@/components/shared/phase-style";
 
 const SPEEDS = [1, 10, 30, 60, 120, 300, 600] as const;
 const SMALL_STEP_SEC = 5 * 60;
 const BIG_STEP_SEC = 30 * 60;
 
-const PHASE_COLOR: Record<FlightPhase, string> = {
-  AT_GATE: "bg-slate-500/50",
-  TAXI_OUT: "bg-slate-400/50",
-  TAKEOFF: "bg-emerald-400/80",
-  CLIMB: "bg-emerald-400/55",
-  CRUISE: "bg-sky-400/45",
-  DESCENT: "bg-amber-400/55",
-  APPROACH: "bg-amber-400/75",
-  LANDING: "bg-orange-400/85",
-  TAXI_IN: "bg-slate-400/50",
-};
 
 interface Jump {
   label: string;

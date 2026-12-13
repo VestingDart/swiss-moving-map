@@ -234,7 +234,7 @@ function NowCard({
           <div className="mt-1 text-sm text-white/55 tabular-nums">
             {onGround
               ? `${plan.origin.city} → ${plan.destination.city}`
-              : `${formatQuantity(alt)} · ${formatNumber("en", Math.round(ftToM(state.altitudeFt) / 10) * 10)} m · ${formatQuantity(speed("en", state.groundSpeedKts, "metric"))} · outside ${formatQuantity(temperature("en", state.outsideAirTempC, "metric"))}`}
+              : `${formatQuantity(alt)} · ${formatNumber("en", Math.round(ftToM(state.altitudeFt) / 10) * 10)}\u00a0m · ${formatQuantity(speed("en", state.groundSpeedKts, "metric"))} · outside ${formatQuantity(temperature("en", state.outsideAirTempC, "metric"))}`}
           </div>
         </div>
 

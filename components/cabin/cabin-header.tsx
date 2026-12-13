@@ -70,7 +70,8 @@ export function CabinHeader({ state, lang }: Props) {
           <FadeText swapKey={`${lang}-d`}>{cityName(destination, lang)}</FadeText>
         </h1>
 
-        <p className="mt-3 text-sm text-white/60 tabular-nums">
+        {/* One line even when the clocks squeeze this column on a phone: it may run on below them. */}
+        <p className="mt-3 text-sm whitespace-nowrap text-white/60 tabular-nums">
           <span className="font-semibold text-white/80">{origin.iata}</span> {formatClock(plan.departureUnix, origin.timezone)}
           <span className="mx-2 text-white/30">—</span>
           <span className="font-semibold text-white/80">{destination.iata}</span> {formatClock(plan.arrivalUnix, destination.timezone)}

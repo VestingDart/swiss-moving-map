@@ -76,7 +76,8 @@ export function ProgressStrip({ state, lang, units }: Props) {
   const todPct = (plan.profile.topOfDescentKm / plan.distanceKm) * 100;
 
   return (
-    <div className="pointer-events-none absolute inset-x-[3vw] bottom-[5vh] z-10">
+    // On a phone the disclaimer below wraps onto two lines: keep the aircraft marker clear of it.
+    <div className="pointer-events-none absolute inset-x-[3vw] bottom-[max(5vh,4.5rem)] z-10 sm:bottom-[5vh]">
       <div className="flex items-end gap-[2vw]">
         <Endpoint
           airport={plan.origin}

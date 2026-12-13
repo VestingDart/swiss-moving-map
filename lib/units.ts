@@ -53,7 +53,8 @@ export function temperature(lang: Lang, c: number, system: UnitSystem): Quantity
   return { value: rounded < 0 ? `−${text}` : text, unit: system === "metric" ? "°C" : "°F" };
 }
 
-export const formatQuantity = (q: Quantity): string => `${q.value} ${q.unit}`;
+/** "−56 °C", joined by a no-break space so the unit never wraps onto its own line. */
+export const formatQuantity = (q: Quantity): string => `${q.value}\u00a0${q.unit}`;
 
 /** Flight level for the cockpit: "FL370", or "12 500 ft" below the transition altitude. */
 export function flightLevel(ft: number, transitionAltitudeFt = 18_000): string {

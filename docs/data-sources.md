@@ -59,3 +59,23 @@ Downloads are cached in `.cache/data/` (git-ignored). The build scripts live in
 * `labels.json` – label points for countries, oceans, seas, mountain ranges,
   regions and peaks. Ocean and region labels sit on the polygon's pole of
   inaccessibility (`scripts/lib/polylabel.mjs`).
+
+#### Borders and disputed areas
+
+Natural Earth draws the *de facto* situation. A display for a Swiss airline
+should follow Switzerland's recognition policy instead, so the build applies
+this view to borders, country areas, labels and places:
+
+| Natural Earth (de facto) | Shown here | Why |
+|---|---|---|
+| Crimea as part of Russia | Part of Ukraine; the line across the Perekop isthmus is dropped | Switzerland does not recognise the annexation |
+| Northern Cyprus as a country | Part of Cyprus; the Green Line is dropped | Not recognised by Switzerland |
+| Somaliland as a country | Part of Somalia; its border with Somalia is dropped | Not recognised by Switzerland |
+| Kosovo as a country | Unchanged | Recognised by Switzerland |
+
+The rules are the `MERGED_COUNTRIES`, `CRIMEA_BOX` and `DROPPED_BOUNDARIES`
+tables at the top of the script. The build stops with an error if a new Natural
+Earth release no longer matches them, and `lib/geo/geo.test.ts` checks the
+result. Other contested lines (Kashmir, Western Sahara and others) are drawn as
+Natural Earth draws them. A real deployment would take its political view from
+the airline.

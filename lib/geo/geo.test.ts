@@ -91,3 +91,24 @@ describe("relativeSide", () => {
     expect(relativeSide(350, 20)).toBe("ahead");
   });
 });
+
+describe("political view (Swiss recognition policy, docs/data-sources.md)", () => {
+  it("shows Crimea as part of Ukraine", () => {
+    expect(areaAt(index, { lat: 44.95, lng: 34.1 })?.iso).toBe("UA"); // Simferopol
+    expect(areaAt(index, { lat: 45.36, lng: 36.47 })?.iso).toBe("UA"); // Kerch
+    expect(areaAt(index, { lat: 45.2, lng: 36.9 })?.iso).toBe("RU"); // Taman, across the Kerch Strait
+    expect(places.find((p) => p.names.n === "Sevastopol")?.iso).toBe("UA");
+  });
+
+  it("shows Northern Cyprus and Somaliland as part of Cyprus and Somalia", () => {
+    const kyrenia = areaAt(index, { lat: 35.33, lng: 33.32 });
+    expect(kyrenia?.iso).toBe("CY");
+    expect(areaName(kyrenia!, "de")).toBe("Zypern");
+    expect(areaAt(index, { lat: 9.56, lng: 44.06 })?.iso).toBe("SO"); // Hargeisa
+    expect(places.find((p) => p.names.n === "Hargeisa")?.capital).toBe(false);
+  });
+
+  it("keeps Kosovo, which Switzerland recognises", () => {
+    expect(areaAt(index, { lat: 42.66, lng: 21.16 })?.iso).toBe("XK"); // Pristina
+  });
+});

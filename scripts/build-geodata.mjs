@@ -63,10 +63,88 @@ const inEurope = ([lng, lat]) =>
 const COUNTRY_NAMES = {
   "People's Republic of China": ["China", "China", "Chine", "Cina"],
   Taiwan: ["Taiwan", "Taiwan", "Taïwan", "Taiwan"],
+  Cyprus: ["Cyprus", "Zypern", "Chypre", "Cipro"],
   "Democratic Republic of the Congo": ["DR Congo", "DR Kongo", "RD Congo", "RD del Congo"],
   "United States of America": ["United States", "Vereinigte Staaten", "États-Unis", "Stati Uniti"],
   Eswatini: ["Eswatini", "Eswatini", "Eswatini", "Eswatini"],
 };
+
+// ── Political view ───────────────────────────────────────────────────────────
+// Natural Earth draws the de facto situation. A display for a Swiss airline
+// follows Switzerland's recognition policy instead (docs/data-sources.md):
+//   • Crimea is part of Ukraine — Switzerland does not recognise its
+//     annexation by Russia.
+//   • Northern Cyprus and Somaliland are not recognised states; they are
+//     shown as part of Cyprus and Somalia.
+// Kosovo, which Switzerland recognises, stays a country as in Natural Earth.
+
+/** Natural Earth countries (ADM0_A3) shown as part of another one. */
+const MERGED_COUNTRIES = { CYN: "CYP", SOL: "SOM" };
+
+/** Russia's polygons with their centroid in this box are Crimea (and its islets). */
+const CRIMEA_BOX = { minLng: 32.4, maxLng: 36.65, minLat: 44.3, maxLat: 46.3 };
+
+/** Natural Earth land boundaries that are not international borders in this view, by NE_ID. */
+const DROPPED_BOUNDARIES = new Map([
+  [1746708787, "Crimea – Kherson Oblast (internal to Ukraine)"],
+  [1746708491, "Green Line in Cyprus"],
+  [1746705343, "Somaliland – Somalia"],
+]);
+
+const asPolygons = (g) => (g.type === "Polygon" ? [g.coordinates] : g.coordinates);
+const asGeometry = (polygons) =>
+  polygons.length === 1 ? { type: "Polygon", coordinates: polygons[0] } : { type: "MultiPolygon", coordinates: polygons };
+const ringCentroid = (ring) => {
+  let lng = 0;
+  let lat = 0;
+  for (const [x, y] of ring) {
+    lng += x;
+    lat += y;
+  }
+  return [lng / ring.length, lat / ring.length];
+};
+const inBox = ([lng, lat], box) => lng >= box.minLng && lng <= box.maxLng && lat >= box.minLat && lat <= box.maxLat;
+
+/**
+ * Applies the political view to the Natural Earth countries: moves Crimea
+ * from Russia to Ukraine and merges the unrecognised states into the
+ * countries they belong to. Returns the features to use. Throws when the source no longer matches, so a data update cannot silently
+ * undo the view.
+ */
+function applyPoliticalView(features) {
+  const byCode = new Map(features.map((f) => [f.properties.ADM0_A3, f]));
+  const need = (code) => {
+    const f = byCode.get(code);
+    if (!f) throw new Error(`Political view: Natural Earth has no country ${code}`);
+    return f;
+  };
+
+  const russia = need("RUS");
+  const ukraine = need("UKR");
+  const crimea = [];
+  const rest = [];
+  for (const polygon of asPolygons(russia.geometry)) {
+    (inBox(ringCentroid(polygon[0]), CRIMEA_BOX) ? crimea : rest).push(polygon);
+  }
+  if (crimea.length === 0) throw new Error("Political view: Crimea not found in Russia's polygons");
+  russia.geometry = asGeometry(rest);
+  ukraine.geometry = asGeometry([...asPolygons(ukraine.geometry), ...crimea]);
+
+  for (const [code, into] of Object.entries(MERGED_COUNTRIES)) {
+    const child = need(code);
+    const parent = need(into);
+    parent.geometry = asGeometry([...asPolygons(parent.geometry), ...asPolygons(child.geometry)]);
+  }
+  return features.filter((f) => !(f.properties.ADM0_A3 in MERGED_COUNTRIES));
+}
+
+/** ISO code of a populated place in the political view. */
+function placeIso(p, isoByCode) {
+  if (p.ADM0_A3 in MERGED_COUNTRIES) return isoByCode.get(MERGED_COUNTRIES[p.ADM0_A3]);
+  // Box, not polygon: coastal towns such as Sevastopol sit just outside the 1:50m outline.
+  if (p.ADM0_A3 === "RUS" && inBox([p.LONGITUDE, p.LATITUDE], CRIMEA_BOX)) return isoByCode.get("UKR");
+  return p.ISO_A2;
+}
 
 function countryNames(p) {
   const en = p.NAME_EN || p.NAME;
@@ -124,9 +202,17 @@ async function main() {
   );
 
   const boundaries = await readJson("boundaries");
+  const dropped = boundaries.features.filter((f) => DROPPED_BOUNDARIES.has(f.properties.NE_ID));
+  if (dropped.length !== DROPPED_BOUNDARIES.size) {
+    throw new Error(`Political view: expected ${DROPPED_BOUNDARIES.size} boundaries to drop, found ${dropped.length}`);
+  }
   await write(
     "boundaries.json",
-    fc(boundaries.features.map((f) => ({ type: "Feature", properties: {}, geometry: roundGeometry(f.geometry, 2) }))),
+    fc(
+      boundaries.features
+        .filter((f) => !DROPPED_BOUNDARIES.has(f.properties.NE_ID))
+        .map((f) => ({ type: "Feature", properties: {}, geometry: roundGeometry(f.geometry, 2) })),
+    ),
   );
 
   // ── Lakes ──────────────────────────────────────────────────────────────────
@@ -150,10 +236,12 @@ async function main() {
   );
 
   // ── Areas: countries + seas, for "you are flying over …" lookups ─────────
-  const countries = await readJson("countries");
+  const source = await readJson("countries");
+  const isoByCode = new Map(source.features.map((f) => [f.properties.ADM0_A3, f.properties.ISO_A2_EH]));
+  const countries = applyPoliticalView(source.features);
   const marine = await readJson("marine");
   const areas = [];
-  for (const f of countries.features) {
+  for (const f of countries) {
     const p = f.properties;
     const geometry = simplifyPolygonGeometry(f.geometry, 0.02, 0.0005);
     if (!geometry) continue;
@@ -199,8 +287,8 @@ async function main() {
               ...(PLACE_NAMES[p.NAME_EN] ? names(...PLACE_NAMES[p.NAME_EN]) : names(p.NAME_EN || p.NAME, p.NAME_DE, p.NAME_FR, p.NAME_IT)),
               pop: p.POP_MAX,
               r: p.SCALERANK,
-              cap: p.ADM0CAP === 1 ? 1 : 0,
-              iso: p.ISO_A2,
+              cap: p.ADM0CAP === 1 && !(p.ADM0_A3 in MERGED_COUNTRIES) ? 1 : 0,
+              iso: placeIso(p, isoByCode),
               z: round(p.MIN_ZOOM, 1),
             },
             geometry: { type: "Point", coordinates: [round(p.LONGITUDE, 3), round(p.LATITUDE, 3)] },
@@ -211,7 +299,7 @@ async function main() {
 
   // ── Label points ───────────────────────────────────────────────────────────
   const labels = [];
-  for (const f of countries.features) {
+  for (const f of countries) {
     const p = f.properties;
     if (p.LABEL_X == null) continue;
     labels.push({

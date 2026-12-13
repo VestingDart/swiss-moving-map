@@ -1,9 +1,12 @@
 import { describe, it, expect } from "vitest";
 import {
+  casFromMach,
   densityRatio,
   iasFromTas,
   isaTemperatureC,
+  machFromCas,
   machFromTas,
+  pressureRatio,
   speedOfSoundKts,
   tasFromIas,
   tasFromMach,
@@ -66,6 +69,35 @@ describe("density and IAS", () => {
   });
 });
 
+describe("pressure and calibrated airspeed", () => {
+  it("pressure ratio matches the ISA table (1013.25 / 696.8 / 226.3 hPa)", () => {
+    expect(pressureRatio(0)).toBe(1);
+    expect(pressureRatio(10000)).toBeCloseTo(696.8 / 1013.25, 3);
+    expect(pressureRatio(36089)).toBeCloseTo(226.32 / 1013.25, 3);
+  });
+
+  it("CAS equals TAS at sea level", () => {
+    expect(tasFromIas(150, 0)).toBeCloseTo(150, 6);
+    expect(casFromMach(0.5, 0)).toBeCloseTo(tasFromMach(0.5, 0), 6);
+  });
+
+  it("matches airliner cruise values: M0.80 at FL350 ≈ 272 kt, M0.82 at FL380 ≈ 261 kt", () => {
+    expect(casFromMach(0.8, 35000)).toBeCloseTo(271.9, 0);
+    expect(casFromMach(0.82, 38000)).toBeCloseTo(260.9, 0);
+  });
+
+  it("is higher than the incompressible approximation TAS·√σ at high Mach", () => {
+    const tas = tasFromMach(0.82, 38000);
+    expect(casFromMach(0.82, 38000)).toBeGreaterThan(tas * Math.sqrt(densityRatio(38000)) + 10);
+  });
+
+  it("round-trips Mach ↔ CAS", () => {
+    for (const alt of [0, 12_000, 30_000, 41_000]) {
+      expect(machFromCas(casFromMach(0.78, alt), alt)).toBeCloseTo(0.78, 9);
+    }
+  });
+});
+
 describe("IAS from TAS and total air temperature", () => {
   it("inverts tasFromIas", () => {
     for (const alt of [0, 10_000, 37_000]) {
@@ -74,7 +106,7 @@ describe("IAS from TAS and total air temperature", () => {
   });
 
   it("shows a much lower IAS than TAS at cruise altitude", () => {
-    // M0.82 at FL370 is about 470 kt TAS but only ~255 kt indicated.
+    // M0.82 at FL370 is about 470 kt TAS but only ~267 kt indicated.
     const ias = iasFromTas(tasFromMach(0.82, 37_000), 37_000);
     expect(ias).toBeGreaterThan(240);
     expect(ias).toBeLessThan(290);

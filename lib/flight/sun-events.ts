@@ -17,7 +17,7 @@ const HORIZON_CORRECTION_DEG = 0.833;
 
 /**
  * Geometric dip of the visible horizon below the astronomical horizon for an
- * observer at the given altitude (≈ 3.2° at 37,000 ft), in degrees.
+ * observer at the given altitude (≈ 3.4° at 37,000 ft), in degrees.
  */
 export function horizonDipDeg(altitudeFt: number): number {
   const h = Math.max(0, altitudeFt) * 0.0003048; // km

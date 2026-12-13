@@ -64,3 +64,16 @@ export function machFromTas(tasKts: number, altitudeFt: number): number {
 export function tasFromIas(iasKts: number, altitudeFt: number): number {
   return iasKts / Math.sqrt(densityRatio(altitudeFt));
 }
+
+/** Indicated airspeed for a true airspeed (inverse of `tasFromIas`, same approximation). */
+export function iasFromTas(tasKts: number, altitudeFt: number): number {
+  return tasKts * Math.sqrt(densityRatio(altitudeFt));
+}
+
+/**
+ * Total air temperature: the static temperature plus ram heating,
+ * TAT = SAT · (1 + 0.2 · M²) in kelvin (recovery factor 1).
+ */
+export function totalAirTemperatureC(staticTempC: number, mach: number): number {
+  return (staticTempC + KELVIN) * (1 + 0.2 * mach * mach) - KELVIN;
+}

@@ -30,3 +30,4 @@ export const SIN = airport("SIN", "WSSS", "Singapore", "SG", 1.3644, 103.9915, 2
 export const NRT = airport("NRT", "RJAA", "Tokyo", "JP", 35.765, 140.386, 141, "Asia/Tokyo");
 export const SFO = airport("SFO", "KSFO", "San Francisco", "US", 37.619, -122.375, 13, "America/Los_Angeles");
 export const BSL = airport("BSL", "LFSB", "Basel", "FR", 47.59, 7.5291, 885, "Europe/Paris");
+export const TLV = airport("TLV", "LLBG", "Tel Aviv", "IL", 32.0114, 34.8867, 135, "Asia/Jerusalem");

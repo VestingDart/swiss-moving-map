@@ -42,10 +42,30 @@ export interface SunEvent {
   position: LatLng;
 }
 
-function sunMarginAt(plan: FlightPlan, elapsedSec: number): number {
+/** How far the sun stands above the horizon seen from the aircraft at a point of the timeline, degrees. */
+export function sunMarginAt(plan: FlightPlan, elapsedSec: number): number {
   const state = computeFlightState(plan, elapsedSec, 1, false);
   const position = state.currentPosition ?? plan.origin.position;
   return sunAboveHorizonDeg(position, state.altitudeFt, plan.timelineStartUnix + elapsedSec);
+}
+
+export interface SunSample {
+  elapsedSec: number;
+  /** Sun above the visible horizon, degrees (negative = below). */
+  sunDeg: number;
+}
+
+/**
+ * The sun as seen from the aircraft at `samples` evenly spaced points of the
+ * timeline (boarding to on-block): the outside light along the whole flight.
+ */
+export function sunAlongFlight(plan: FlightPlan, samples = 97): SunSample[] {
+  const total = plan.profile.totalSec;
+  const n = Math.max(2, samples);
+  return Array.from({ length: n }, (_, i) => {
+    const elapsedSec = (total * i) / (n - 1);
+    return { elapsedSec, sunDeg: sunMarginAt(plan, elapsedSec) };
+  });
 }
 
 /**
@@ -91,4 +111,26 @@ export function sunEventsForFlight(plan: FlightPlan, stepSec = 300): SunEvent[] 
 /** The first event after `elapsedSec`, if any. */
 export function nextSunEvent(events: readonly SunEvent[], elapsedSec: number): SunEvent | null {
   return events.find((e) => e.elapsedSec > elapsedSec) ?? null;
+}
+
+/** The sun is this far below the horizon at the end of civil twilight, degrees. */
+const CIVIL_TWILIGHT_DEG = -6;
+
+/**
+ * Flight time (takeoff to touchdown) flown in darkness, seconds: while the
+ * sun is more than 6° below the horizon at the aircraft — the end of civil
+ * twilight, the usual definition of night for pilots' logbooks. Integrated
+ * in `stepSec` steps.
+ */
+export function nightFlightSec(plan: FlightPlan, stepSec = 60): number {
+  const { takeoffSec, landingSec } = plan.profile;
+  let night = 0;
+  for (let t = takeoffSec; t < landingSec; t += stepSec) {
+    const dt = Math.min(stepSec, landingSec - t);
+    const mid = t + dt / 2;
+    const state = computeFlightState(plan, mid, 1, false);
+    const position = state.currentPosition ?? plan.origin.position;
+    if (solarElevationDeg(position, subsolarPoint(plan.timelineStartUnix + mid)) < CIVIL_TWILIGHT_DEG) night += dt;
+  }
+  return night;
 }

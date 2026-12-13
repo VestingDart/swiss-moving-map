@@ -1,11 +1,13 @@
 import { describe, it, expect } from "vitest";
 import {
   densityRatio,
+  iasFromTas,
   isaTemperatureC,
   machFromTas,
   speedOfSoundKts,
   tasFromIas,
   tasFromMach,
+  totalAirTemperatureC,
 } from "./atmosphere";
 
 describe("ISA temperature", () => {
@@ -61,5 +63,27 @@ describe("density and IAS", () => {
   it("250 kt IAS at FL100 is roughly 290 kt TAS (the classic rule of thumb)", () => {
     expect(tasFromIas(250, 10000)).toBeGreaterThan(285);
     expect(tasFromIas(250, 10000)).toBeLessThan(295);
+  });
+});
+
+describe("IAS from TAS and total air temperature", () => {
+  it("inverts tasFromIas", () => {
+    for (const alt of [0, 10_000, 37_000]) {
+      expect(iasFromTas(tasFromIas(250, alt), alt)).toBeCloseTo(250, 9);
+    }
+  });
+
+  it("shows a much lower IAS than TAS at cruise altitude", () => {
+    // M0.82 at FL370 is about 470 kt TAS but only ~255 kt indicated.
+    const ias = iasFromTas(tasFromMach(0.82, 37_000), 37_000);
+    expect(ias).toBeGreaterThan(240);
+    expect(ias).toBeLessThan(290);
+  });
+
+  it("adds ram heating: TAT equals SAT at rest and is ~28 °C warmer at M0.82 in the stratosphere", () => {
+    expect(totalAirTemperatureC(-20, 0)).toBeCloseTo(-20, 9);
+    const tat = totalAirTemperatureC(-56.5, 0.82);
+    expect(tat - -56.5).toBeGreaterThan(25);
+    expect(tat - -56.5).toBeLessThan(32);
   });
 });

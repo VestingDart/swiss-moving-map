@@ -19,15 +19,17 @@ export const KM_PER_SEC_PER_KT = 1.852 / 3600;
 export interface AircraftProfile {
   /** Display name of the simulated type. */
   type: string;
+  /** ICAO type designator, as filed in flight plans (e.g. "A333"). */
+  icaoType: string;
   /** Long-range cruise Mach number. */
   cruiseMach: number;
 }
 
 export const AIRCRAFT = {
-  A220: { type: "Airbus A220-300", cruiseMach: 0.78 },
-  A21N: { type: "Airbus A321neo", cruiseMach: 0.78 },
-  A333: { type: "Airbus A330-300", cruiseMach: 0.82 },
-  B77W: { type: "Boeing 777-300ER", cruiseMach: 0.84 },
+  A220: { type: "Airbus A220-300", icaoType: "BCS3", cruiseMach: 0.78 },
+  A21N: { type: "Airbus A321neo", icaoType: "A21N", cruiseMach: 0.78 },
+  A333: { type: "Airbus A330-300", icaoType: "A333", cruiseMach: 0.82 },
+  B77W: { type: "Boeing 777-300ER", icaoType: "B77W", cruiseMach: 0.84 },
 } as const satisfies Record<string, AircraftProfile>;
 
 /** A plausible aircraft category for a route length (simulation only). */
